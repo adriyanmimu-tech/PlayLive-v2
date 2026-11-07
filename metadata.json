@@ -1,0 +1,6 @@
+{
+  "name": "PlayLive",
+  "description": "PlayLive — Live cricket, football, boxing, basketball, and motorsport streaming app with multi-server HD streams and cloud control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
