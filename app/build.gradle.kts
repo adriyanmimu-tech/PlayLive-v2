@@ -16,35 +16,10 @@ android {
     applicationId = "com.aistudio.footballtv.kpqwle"
     minSdk = 24
     targetSdk = 35
-    versionCode = 11
-    versionName = "2.0.1"
+    versionCode = 12
+    versionName = "2.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-  }
-
-  androidResources {
-    localeFilters += listOf("en", "bn")
-  }
-
-  packaging {
-    resources {
-      excludes += setOf(
-        "META-INF/LICENSE*",
-        "META-INF/NOTICE*",
-        "META-INF/AL2.0",
-        "META-INF/LGPL2.1",
-        "META-INF/DEPENDENCIES",
-        "META-INF/INDEX.LIST",
-        "META-INF/*.kotlin_module",
-        "META-INF/*.version",
-        "DebugProbesKt.bin",
-        "kotlin/annotation/**",
-        "kotlin/coroutines/**",
-        "kotlin/internal/**",
-        "kotlin/ranges/**",
-        "kotlin/reflect/**"
-      )
-    }
   }
 
   signingConfigs {
