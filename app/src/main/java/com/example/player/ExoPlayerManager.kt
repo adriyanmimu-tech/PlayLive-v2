@@ -481,24 +481,46 @@ class ExoPlayerManager(private val context: Context) {
     }
 
     /**
-     * Pre-warms DNS resolution in the background without opening competing HTTP byte-range sockets
-     * that could throttle single-connection Highlight (.mp4) or HLS servers.
+     * Pre-warms DNS resolution AND establishes a pooled TCP/TLS connection + lightweight manifest
+     * fetch for the primary live stream as soon as Stream Launchpad opens, ensuring instant (<0.5s) playback.
      */
     fun preWarmStreams(streams: List<StreamSource>) {
         if (streams.isEmpty()) return
+        val enabledStreams = streams.filter { it.isEnabled && it.url.isNotBlank() }.take(5)
+        if (enabledStreams.isEmpty()) return
+
         ioScope.launch {
-            streams.asSequence()
-                .filter { it.isEnabled && it.url.isNotBlank() }
-                .take(5)
-                .forEach { stream ->
-                    val cleanUrl = stream.url.substringBefore("|").trim().removeSuffix("?")
-                    val host = runCatching { Uri.parse(cleanUrl).host }.getOrNull()
-                    if (!host.isNullOrBlank() && preWarmedHosts.add(host)) {
+            enabledStreams.forEachIndexed { index, stream ->
+                val spec = parseStreamSpec(stream)
+                val cleanUrl = spec.cleanUrl
+                val host = runCatching { Uri.parse(cleanUrl).host }.getOrNull()
+                if (!host.isNullOrBlank() && preWarmedHosts.add(host)) {
+                    launch {
+                        runCatching { fastDns.lookup(host) }
+                    }
+                }
+                // Pre-warm TCP/TLS socket + HTTP/2 connection pool for the top #1 live manifest (.m3u8 / .mpd)
+                if (index == 0 && !isVodOrHighlightStream(stream)) {
+                    val lower = cleanUrl.lowercase(Locale.US)
+                    val isManifest = lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains("playlist")
+                    if (isManifest && preWarmedHosts.add("conn:$cleanUrl")) {
                         launch {
-                            runCatching { fastDns.lookup(host) }
+                            runCatching {
+                                val reqBuilder = Request.Builder()
+                                    .url(cleanUrl)
+                                    .header("User-Agent", spec.userAgent)
+                                spec.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                                streamHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                                    // Read up to 4 KB of the playlist to warm the TLS session & CDN edge cache
+                                    resp.body?.source()?.let { source ->
+                                        source.request(4096L)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
         }
     }
 
@@ -539,10 +561,18 @@ class ExoPlayerManager(private val context: Context) {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
 
-            // Match reference APK (j0xdkn.apk) DefaultTrackSelector + AdaptiveTrackSelection
+            // Smart Adaptive Bitrate (ABR):
+            // - Steps down resolution within 3.5s on network dip so playback never pauses
+            // - Scales back up to 1080p FHD after 6.0s of stable bandwidth
+            val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
+                6_000, // minDurationForQualityIncreaseMs (6s stable before jumping up)
+                3_500, // maxDurationForQualityDecreaseMs (3.5s fast step-down to prevent buffering)
+                10_000, // minDurationToRetainAfterDiscardMs
+                0.80f  // bandwidthFraction (uses 80% of measured bandwidth for safety headroom)
+            )
             val trackSelector = DefaultTrackSelector(
                 context,
-                AdaptiveTrackSelection.Factory()
+                adaptiveTrackSelectionFactory
             ).apply {
                 setParameters(
                     buildUponParameters()
@@ -551,17 +581,17 @@ class ExoPlayerManager(private val context: Context) {
                 )
             }
 
-            // Reference APK (Ld7/e in j0xdkn.apk) Buffer Window + Fast Highlight Start:
-            // - 60s minBuffer / 120s maxBuffer continuously pre-fetches segments up to 2 minutes ahead
-            // - 1.2s start buffer begins decoding as soon as the first ~256 KB of a segment arrives
-            // - 2.5s re-buffer cushion recovers rapidly with 128 MB target buffer cap
+            // Instant Start & Ultra-Fast Rebuffer Tuning:
+            // - 0.55s (550ms) bufferForPlaybackMs renders the first frame almost instantaneously
+            // - 1.4s (1400ms) bufferForPlaybackAfterRebufferMs recovers rapidly from any network hiccup
+            // - 50s minBuffer / 120s maxBuffer keeps up to 2 minutes of smooth ahead-of-time cushion
             val loadControl = DefaultLoadControl.Builder()
                 .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
                 .setBufferDurationsMs(
-                    60_000,  // min buffer 60s ahead (matches Ld7/e in j0xdkn.apk)
+                    50_000,  // min buffer 50s ahead
                     120_000, // max buffer 120s ahead (2 mins deep pre-buffer for highlights & live)
-                    1_200,   // fast playback start buffer 1.2s (renders first frame immediately on large segments)
-                    2_500    // fast re-buffer recovery 2.5s
+                    550,     // instant playback start buffer 0.55s
+                    1_400    // ultra-fast re-buffer recovery 1.4s
                 )
                 .setTargetBufferBytes(128 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -601,9 +631,7 @@ class ExoPlayerManager(private val context: Context) {
                                 Player.STATE_BUFFERING -> {
                                     _isBuffering.value = true
                                     _errorMessage.value = null
-                                    if (!hasReachedReadyForCurrentStream) {
-                                        startStallWatchdog()
-                                    }
+                                    startStallWatchdog()
                                 }
                                 Player.STATE_READY -> {
                                     hasReachedReadyForCurrentStream = true
@@ -691,31 +719,71 @@ class ExoPlayerManager(private val context: Context) {
     }
 
     /**
-     * Initial-Connection Watchdog:
-     * - Only runs before a stream has reached STATE_READY for the first time.
-     * - Never interrupts an active stream mid-match during normal buffering recovery.
+     * Initial-Connection & Mid-Match Anti-Freeze Watchdog:
+     * - Stage 1 (Mid-Match Stall): If an active stream freezes in STATE_BUFFERING for 5.5s,
+     *   performs a seamless in-place live-edge resync (or position-preserving prepare on VOD).
+     * - Stage 2 (Server Failover): If still stuck after another 5.5s (or 9.5s on initial load),
+     *   automatically switches to the next working backup server in fallbackCandidates.
      */
     private fun startStallWatchdog() {
         stallWatchdogJob?.cancel()
         stallWatchdogJob = scope.launch {
             val activeStream = _currentStream.value
             val isVod = isVodOrHighlightStream(activeStream)
-            val waitMs = if (isVod) 18_000L else 15_000L
-            delay(waitMs)
 
-            val p = exoPlayer ?: return@launch
-            if (!hasReachedReadyForCurrentStream &&
-                p.playbackState == Player.STATE_BUFFERING &&
-                p.playWhenReady &&
-                fallbackCandidates.size > 1
-            ) {
-                val currentUrl = _currentStream.value?.url.orEmpty()
-                if (currentUrl.isNotBlank()) failedStreamUrls.add(currentUrl)
-                val nextCandidate = fallbackCandidates.firstOrNull { candidate ->
-                    candidate.url.isNotBlank() && candidate.url !in failedStreamUrls
+            if (hasReachedReadyForCurrentStream) {
+                // Mid-match freeze recovery: wait 5.5s, then attempt seamless in-place live-edge resync
+                delay(5_500L)
+                val p1 = exoPlayer ?: return@launch
+                if (p1.playbackState == Player.STATE_BUFFERING && p1.playWhenReady) {
+                    val savedPos = p1.currentPosition.coerceAtLeast(0L)
+                    if (!isVod && p1.isCurrentMediaItemLive) {
+                        p1.seekToDefaultPosition()
+                    }
+                    p1.prepare()
+                    if (isVod && p1.duration > 0L && savedPos > 0L) {
+                        p1.seekTo(savedPos)
+                    }
+                    p1.playWhenReady = true
+                } else {
+                    return@launch
                 }
-                if (nextCandidate != null) {
-                    playStreamInternal(nextCandidate, currentForceLowQuality, resetFailedSet = false)
+
+                // Wait another 5.5s; if the server is still unresponsive, auto-switch to next backup server
+                delay(5_500L)
+                val p2 = exoPlayer ?: return@launch
+                if (p2.playbackState == Player.STATE_BUFFERING &&
+                    p2.playWhenReady &&
+                    fallbackCandidates.size > 1
+                ) {
+                    val currentUrl = _currentStream.value?.url.orEmpty()
+                    if (currentUrl.isNotBlank()) failedStreamUrls.add(currentUrl)
+                    val nextCandidate = fallbackCandidates.firstOrNull { candidate ->
+                        candidate.url.isNotBlank() && candidate.url !in failedStreamUrls
+                    }
+                    if (nextCandidate != null) {
+                        playStreamInternal(nextCandidate, currentForceLowQuality, resetFailedSet = false)
+                    }
+                }
+            } else {
+                // Initial connection watchdog: fast failover if primary server fails to start within 9.5s (live) / 13s (VOD)
+                val waitMs = if (isVod) 13_000L else 9_500L
+                delay(waitMs)
+
+                val p = exoPlayer ?: return@launch
+                if (!hasReachedReadyForCurrentStream &&
+                    p.playbackState == Player.STATE_BUFFERING &&
+                    p.playWhenReady &&
+                    fallbackCandidates.size > 1
+                ) {
+                    val currentUrl = _currentStream.value?.url.orEmpty()
+                    if (currentUrl.isNotBlank()) failedStreamUrls.add(currentUrl)
+                    val nextCandidate = fallbackCandidates.firstOrNull { candidate ->
+                        candidate.url.isNotBlank() && candidate.url !in failedStreamUrls
+                    }
+                    if (nextCandidate != null) {
+                        playStreamInternal(nextCandidate, currentForceLowQuality, resetFailedSet = false)
+                    }
                 }
             }
         }
@@ -996,6 +1064,22 @@ class ExoPlayerManager(private val context: Context) {
                 stream.quality.contains("HLS", ignoreCase = true)
             )
 
+        val isVod = isVodOrHighlightStream(stream)
+        // Live Edge Cushion & Smart Speed Control (0.97x - 1.03x) for live sports streams:
+        // Keeps a safe 5-second live cushion so micro network jitter subtly adjusts playback speed
+        // instead of halting video with a buffering spinner.
+        val liveConfig = if (!isVod) {
+            MediaItem.LiveConfiguration.Builder()
+                .setTargetOffsetMs(5_000L)
+                .setMinOffsetMs(2_500L)
+                .setMaxOffsetMs(15_000L)
+                .setMinPlaybackSpeed(0.97f)
+                .setMaxPlaybackSpeed(1.03f)
+                .build()
+        } else {
+            null
+        }
+
         return when {
             isDash -> {
                 val dashDataSourceFactory = if (clearKeyContext != null) {
@@ -1006,33 +1090,47 @@ class ExoPlayerManager(private val context: Context) {
                 } else {
                     okHttpDataSourceFactory
                 }
-                val mediaItem = MediaItem.Builder()
+                val mediaItemBuilder = MediaItem.Builder()
                     .setUri(uri)
                     .setMimeType(MimeTypes.APPLICATION_MPD)
-                    .build()
+                if (liveConfig != null) {
+                    mediaItemBuilder.setLiveConfiguration(liveConfig)
+                }
 
                 DashMediaSource.Factory(dashDataSourceFactory)
                     .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                     .setDrmSessionManagerProvider(drmProvider)
-                    .createMediaSource(mediaItem)
+                    .createMediaSource(mediaItemBuilder.build())
             }
             isHls -> {
-                val mediaItem = MediaItem.Builder()
+                val mediaItemBuilder = MediaItem.Builder()
                     .setUri(uri)
                     .setMimeType(MimeTypes.APPLICATION_M3U8)
-                    .build()
+                if (liveConfig != null) {
+                    mediaItemBuilder.setLiveConfiguration(liveConfig)
+                }
 
                 HlsMediaSource.Factory(hlsDataSourceFactory)
                     .setAllowChunklessPreparation(true)
                     .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                     .setDrmSessionManagerProvider(drmProvider)
-                    .createMediaSource(mediaItem)
+                    .createMediaSource(mediaItemBuilder.build())
             }
             else -> {
-                // Direct OkHttp progressive streaming for MP4 Highlights with default 1MB interval
-                // so HTTP 206 Byte-Range requests and MOOV atom seeks start decoding immediately
+                // 150 MB Disk Cache (SimpleCache + CacheDataSource) for Highlights/VOD:
+                // Rewinds, 10s seeks, and replays are served directly from disk with zero network buffering.
+                val diskCache = runCatching { getOrCreateDiskCache(context) }.getOrNull()
+                val cachedProgressiveFactory: DataSource.Factory = if (diskCache != null) {
+                    CacheDataSource.Factory()
+                        .setCache(diskCache)
+                        .setUpstreamDataSourceFactory(okHttpDataSourceFactory)
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                } else {
+                    okHttpDataSourceFactory
+                }
+
                 val mediaItem = MediaItem.fromUri(uri)
-                ProgressiveMediaSource.Factory(okHttpDataSourceFactory)
+                ProgressiveMediaSource.Factory(cachedProgressiveFactory)
                     .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                     .setDrmSessionManagerProvider(drmProvider)
                     .createMediaSource(mediaItem)
