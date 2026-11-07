@@ -191,29 +191,20 @@ fun TopSportsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Favourites Star Mirror Glass Button
+                        // Telegram Community Mirror Glass Button
                         Box(
                             modifier = Modifier
                                 .size(31.dp)
-                                .then(
-                                    if (isFavouritesActive) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(GoldYellow.copy(alpha = 0.18f))
-                                            .border(1.dp, GoldYellow, RoundedCornerShape(10.dp))
-                                    } else {
-                                        Modifier.mirrorGlassCard(cornerRadius = 10.dp)
-                                    }
-                                )
-                                .clickable(onClick = onFavouritesClick)
-                                .testTag("favourites_header_button"),
+                                .mirrorGlassCard(cornerRadius = 10.dp)
+                                .clickable(onClick = onTelegramClick)
+                                .testTag("telegram_header_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.Star,
-                                contentDescription = "Favourites",
-                                tint = if (isFavouritesActive) GoldYellow else Color.White,
-                                modifier = Modifier.size(16.dp)
+                                Icons.Default.Send,
+                                contentDescription = "Telegram",
+                                tint = CyanAccent,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
 
@@ -274,12 +265,11 @@ fun TopSportsBar(
 }
 
 enum class NavTab(val label: String, val icon: ImageVector, val showInBottomBar: Boolean = true) {
-    LIVE_EVENTS("Live Events", Icons.Default.Podcasts, true),
+    SPORTS("Channels", Icons.Default.LiveTv, true),
     CATEGORIES("Categories", Icons.Default.Tv, true),
-    SPORTS("Sports", Icons.Default.SportsSoccer, true),
+    LIVE_EVENTS("LIVE", Icons.Default.Podcasts, true),
     HIGHLIGHTS("Highlights", Icons.Default.VideoLibrary, true),
-    MENU("Settings", Icons.Default.Settings, true),
-    FAVOURITES("Favourites", Icons.Default.Star, false)
+    FAVOURITES("Saved", Icons.Default.Star, true)
 }
 
 @Composable
@@ -288,83 +278,320 @@ fun BottomSportsNavBar(
     onTabSelected: (NavTab) -> Unit
 ) {
     val visibleTabs = remember { NavTab.values().filter { it.showInBottomBar } }
+    val infiniteTransition = rememberInfiniteTransition(label = "live_nav_pulse")
+    val livePulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_pulse_alpha"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
+        // Outer 3D Dock Base Shadow + Mirror Glass Dock
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
-                .mirrorGlassCard(cornerRadius = 24.dp)
+                .height(64.dp)
+                .mirrorGlassCard(cornerRadius = 26.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 visibleTabs.forEach { tab ->
                     val isSelected = tab == selectedTab
-                    val activeNeon = CyanAccent
-                    val inactiveGrey = Color.White.copy(alpha = 0.65f)
+                    val isCenterLive = tab == NavTab.LIVE_EVENTS
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(vertical = 5.dp, horizontal = 3.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                if (isSelected) {
+                    if (isCenterLive) {
+                        // Realistic 3D Center LIVE Button (3D Raised Capsule + Glossy 3D Sphere Orb)
+                        Box(
+                            modifier = Modifier
+                                .weight(1.16f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    // 3D Bottom Rim / Extrusion Base
                                     Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.16f),
-                                            CyanAccent.copy(alpha = 0.12f)
+                                        colors = if (isSelected) {
+                                            listOf(
+                                                Color(0xFFFF2E54).copy(alpha = 0.75f),
+                                                Color(0xFF880E2B),
+                                                Color(0xFF04070E)
+                                            )
+                                        } else {
+                                            listOf(
+                                                Color(0xFFFF2E54).copy(alpha = 0.42f),
+                                                Color(0xFF1A0D18),
+                                                Color(0xFF050811)
+                                            )
+                                        }
+                                    )
+                                )
+                                .clickable { onTabSelected(tab) }
+                                .testTag("nav_tab_${tab.name.lowercase()}"),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            // Raised 3D Upper Face (leaves 2.2dp 3D lip at bottom)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                                    .padding(bottom = 2.2.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = if (isSelected) {
+                                                listOf(
+                                                    Color(0xFF2B1222),
+                                                    Color(0xFF170B18),
+                                                    Color(0xFF080D1A)
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color(0xFF1B1524),
+                                                    Color(0xFF0E1220),
+                                                    Color(0xFF070A12)
+                                                )
+                                            }
                                         )
                                     )
-                                } else {
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color.Transparent)
+                                    .border(
+                                        width = if (isSelected) 1.3.dp else 1.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = if (isSelected) {
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.92f),
+                                                    LiveRed.copy(alpha = 0.90f),
+                                                    CyanAccent.copy(alpha = 0.70f)
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.50f),
+                                                    LiveRed.copy(alpha = 0.50f),
+                                                    Color.White.copy(alpha = 0.16f)
+                                                )
+                                            }
+                                        ),
+                                        shape = RoundedCornerShape(20.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                // Top 3D Curved Specular Shine
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth(0.82f)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = if (isSelected) 0.45f else 0.24f),
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                )
+
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    // 3D Glossy Crimson/Cyan Sphere Orb containing Live Icon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    colors = listOf(
+                                                        Color(0xFFFF6B8B),
+                                                        LiveRed,
+                                                        Color(0xFF7A0920)
+                                                    ),
+                                                    center = Offset(18f, 16f),
+                                                    radius = 40f
+                                                )
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        Color.White.copy(alpha = 0.88f),
+                                                        LiveRed.copy(alpha = 0.55f),
+                                                        Color.Black.copy(alpha = 0.65f)
+                                                    )
+                                                ),
+                                                shape = CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        // Sphere top gloss dot
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .padding(top = 2.dp)
+                                                .size(width = 12.dp, height = 5.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.48f))
+                                        )
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = "LIVE",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.5.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(2.dp))
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.5.dp)
+                                                .clip(CircleShape)
+                                                .background(LiveRed.copy(alpha = livePulseAlpha))
+                                        )
+                                        Text(
+                                            text = "LIVE",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.92f),
+                                                fontSize = 10.sp,
+                                                letterSpacing = 0.9.sp
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Realistic 3D Side Buttons (Channels, Categories, Highlights, Saved)
+                        val activeNeon = CyanAccent
+                        val inactiveGrey = Color.White.copy(alpha = 0.72f)
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    if (isSelected) {
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                CyanAccent.copy(alpha = 0.55f),
+                                                Color(0xFF061524)
+                                            )
+                                        )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.08f),
+                                                Color.Black.copy(alpha = 0.35f)
+                                            )
+                                        )
+                                    }
+                                )
+                                .clickable { onTabSelected(tab) }
+                                .testTag("nav_tab_${tab.name.lowercase()}"),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = if (isSelected) 1.8.dp else 1.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = if (isSelected) {
+                                                listOf(
+                                                    Color(0xFF14263B),
+                                                    Color(0xFF0A1422),
+                                                    Color(0xFF060B14)
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.07f),
+                                                    Color.White.copy(alpha = 0.02f),
+                                                    Color.Black.copy(alpha = 0.45f)
+                                                )
+                                            }
+                                        )
+                                    )
+                                    .border(
+                                        width = if (isSelected) 1.1.dp else 0.7.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = if (isSelected) {
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.85f),
+                                                    CyanAccent.copy(alpha = 0.70f),
+                                                    CyanAccent.copy(alpha = 0.25f)
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.26f),
+                                                    Color.White.copy(alpha = 0.07f)
+                                                )
+                                            }
+                                        ),
+                                        shape = RoundedCornerShape(18.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                // Subtle 3D top specular shine
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth(0.72f)
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = if (isSelected) 0.30f else 0.12f),
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = if (isSelected) activeNeon else inactiveGrey,
+                                        modifier = Modifier.size(18.5.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (isSelected) Color.White else inactiveGrey,
+                                            fontSize = 9.5.sp
+                                        ),
+                                        maxLines = 1
                                     )
                                 }
-                            )
-                            .then(
-                                if (isSelected) {
-                                    Modifier.border(
-                                        width = 1.dp,
-                                        color = MirrorGlassInsetTop,
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                                } else Modifier
-                            )
-                            .clickable { onTabSelected(tab) }
-                            .testTag("nav_tab_${tab.name.lowercase()}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = if (isSelected) activeNeon else inactiveGrey,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else inactiveGrey,
-                                    fontSize = 10.sp
-                                ),
-                                maxLines = 1
-                            )
+                            }
                         }
                     }
                 }

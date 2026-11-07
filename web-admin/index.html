@@ -1112,9 +1112,48 @@
     let serverHighlights = [];
     let cloudHighlights = [];
     let cloudChannels = [];
+    let deletedIds = new Set();
     let currentUser = null;
     const createdAtMap = {};
     let hlsInstance = null;
+
+    function getMergedMatches() {
+      const cloudMap = new Map(cloudMatches.map(m => [m.id, m]));
+      const mergedServer = serverMatches
+        .filter(sm => !deletedIds.has(sm.id))
+        .map(sm => {
+          const ov = cloudMap.get(sm.id);
+          if (!ov) return sm;
+          cloudMap.delete(sm.id);
+          return {
+            ...sm,
+            ...ov,
+            streams: (ov.streams && ov.streams.length) ? ov.streams : sm.streams,
+            linksPtr: sm.linksPtr,
+            linkNames: (ov.streams && ov.streams.length) ? ov.streams.map(s => s.name) : sm.linkNames,
+            isCustomizedServerMatch: true
+          };
+        });
+      const customOnly = Array.from(cloudMap.values()).filter(cm => !deletedIds.has(cm.id));
+      const all = [...customOnly, ...mergedServer];
+      const pinned = all.filter(m => m.isPinned).sort((a, b) => (b.pinnedAtEpochMs || 0) - (a.pinnedAtEpochMs || 0));
+      const unpinned = all.filter(m => !m.isPinned);
+      return [...pinned, ...unpinned];
+    }
+
+    function getMergedHighlights() {
+      const cloudMap = new Map(cloudHighlights.map(h => [h.id, h]));
+      const mergedServer = serverHighlights
+        .filter(sh => !deletedIds.has(sh.id))
+        .map(sh => {
+          const ov = cloudMap.get(sh.id);
+          if (!ov) return sh;
+          cloudMap.delete(sh.id);
+          return { ...sh, ...ov, isCustomizedServerHighlight: true };
+        });
+      const customOnly = Array.from(cloudMap.values()).filter(ch => !deletedIds.has(ch.id));
+      return [...customOnly, ...mergedServer];
+    }
 
     // WebCrypto AES-128-CBC Decryption for PlayZ payloads
     async function decryptPlayzText(rawText) {
@@ -1361,8 +1400,8 @@
 
     window.renderActiveScreen = () => {
       const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
-      const allMatches = [...cloudMatches, ...serverMatches];
-      const allHighlights = [...cloudHighlights, ...serverHighlights];
+      const allMatches = getMergedMatches();
+      const allHighlights = getMergedHighlights();
       document.getElementById("countsSummary").textContent =
         `Live Events: ${allMatches.length} • Highlights: ${allHighlights.length} • Channels: ${cloudChannels.length}`;
 
@@ -1425,9 +1464,11 @@
               <span style="font-size:11.5px;color:#8E9BAE;font-weight:600;">
                 📡 ${(m.linkNames && m.linkNames.length) ? m.linkNames.join(" • ") : ((m.streams || []).length + " FHD Links")}
               </span>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <button class="btn-edit" onclick="prefillMatchEditor('${m.id}')">Edit Links</button>
-                ${m.docId ? `<button class="btn-danger" onclick="window.removeMatch('${m.id}')">Delete</button>` : ""}
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button class="btn-edit" style="${m.isPinned ? 'border-color:#00f59b;color:#00f59b;' : ''}" onclick="window.togglePinMatch('${m.id}')">${m.isPinned ? 'Unpin Top' : 'Pin Top'}</button>
+                <button class="btn-edit" onclick="prefillMatchEditor('${m.id}')">Edit / Customize</button>
+                ${m.isCustomizedServerMatch ? `<button class="btn-edit" style="border-color:#ffb800;color:#ffb800;" onclick="window.resetServerMatch('${m.id}')">Reset Default</button>` : ""}
+                <button class="btn-danger" onclick="window.removeMatch('${m.id}')">${m.id.startsWith('pz-') ? 'Hide' : 'Delete'}</button>
                 <span class="watch-pill-btn" onclick="openItemStreamsModal('match', '${m.id}')">
                   ▶ ${m.status === "LIVE" ? "WATCH LIVE" : "SERVERS"}
                 </span>
@@ -1604,8 +1645,8 @@
       document.getElementById("streamsModalBackdrop").classList.remove("open");
     };
 
-    window.prefillMatchEditor = (id) => {
-      const m = [...cloudMatches, ...serverMatches].find(x => x.id === id);
+    window.prefillMatchEditor = async (id) => {
+      const m = getMergedMatches().find(x => x.id === id);
       if (!m) return;
       document.getElementById("matchEditor").classList.add("open");
       document.getElementById("m_id").value = m.id;
@@ -1617,6 +1658,48 @@
       document.getElementById("m_t2name").value = m.team2Name || "";
       document.getElementById("m_t2flag").value = m.team2FlagUrl || "";
       document.getElementById("m_time").value = m.matchTime || "";
+
+      // Clear stream fields first, then populate from existing or decrypted server links
+      ["m_stream1", "m_stream1_name", "m_stream1_drm", "m_stream2", "m_stream2_name", "m_stream3", "m_stream3_name"].forEach(fid => {
+        const el = document.getElementById(fid);
+        if (el) el.value = "";
+      });
+
+      let streams = (m.streams && m.streams.length) ? m.streams : [];
+      if (!streams.length && m.linksPtr) {
+        try {
+          const cleanPtr = m.linksPtr.replace(/^\/+/, "");
+          const res = await fetch(PLAYZ_BASE + cleanPtr);
+          const raw = await res.text();
+          const dec = await decryptPlayzText(raw);
+          if (dec) {
+            const arr = JSON.parse(dec);
+            streams = arr.map((s, idx) => {
+              const obj = (typeof s.link === "string" && s.link.trim().startsWith("{")) ? JSON.parse(s.link) : s;
+              return {
+                name: obj.name || `Server ${idx + 1}`,
+                url: obj.link || "",
+                drmLicense: obj.drmLicense || obj.key || ""
+              };
+            });
+          }
+        } catch (_) {}
+      }
+
+      if (streams[0]) {
+        document.getElementById("m_stream1_name").value = streams[0].name || "Server 1 FHD";
+        document.getElementById("m_stream1").value = streams[0].url || "";
+        document.getElementById("m_stream1_drm").value = streams[0].drmLicense || "";
+      }
+      if (streams[1]) {
+        document.getElementById("m_stream2_name").value = streams[1].name || "Server 2 FHD";
+        document.getElementById("m_stream2").value = streams[1].url || "";
+      }
+      if (streams[2]) {
+        document.getElementById("m_stream3_name").value = streams[2].name || "Server 3 FHD";
+        document.getElementById("m_stream3").value = streams[2].url || "";
+      }
+
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
 
@@ -1656,12 +1739,16 @@
         const cMatches = [];
         const cHighlights = [];
         const cChannels = [];
+        const dIds = new Set();
         snap.forEach((d) => {
           const data = d.data();
           createdAtMap[d.id] = data.createdAt;
           try {
             const payload = JSON.parse(data.payloadJson || "{}");
-            if (payload.deleted) return;
+            if (payload.deleted) {
+              if (payload.id) dIds.add(payload.id);
+              return;
+            }
             if (data.itemType === "match") {
               if (payload.isHighlightItem) {
                 cHighlights.push({ docId: d.id, ...payload });
@@ -1679,6 +1766,7 @@
             }
           } catch (_) {}
         });
+        deletedIds = dIds;
         cloudMatches = cMatches;
         cloudHighlights = cHighlights;
         cloudChannels = cChannels;
@@ -1712,11 +1800,15 @@
       const s3Name = document.getElementById("m_stream3_name").value.trim() || "SonyLiv (Asia)";
       if (s3) streams.push({ id: "s3", name: s3Name, quality: "FHD", url: s3, isDefault: false, isEnabled: true, priorityOrder: 3, isBackup: false });
 
+      const existingMatch = getMergedMatches().find(x => x.id === id);
+      const isPinned = existingMatch ? !!existingMatch.isPinned : false;
+      const pinnedAtEpochMs = existingMatch ? (existingMatch.pinnedAtEpochMs || 0) : 0;
+
       const payload = {
         id, tournament, sport, status, matchTime, timeOrScore: status === "LIVE" ? "Live" : matchTime,
         team1Name: t1name, team1Code: t1name.slice(0, 3).toUpperCase(), team1FlagUrl: t1flag,
         team2Name: t2name, team2Code: t2name.slice(0, 3).toUpperCase(), team2FlagUrl: t2flag,
-        isNationalTeam: true, startTimeEpochMs: Date.now(), streams
+        isNationalTeam: true, startTimeEpochMs: Date.now(), streams, isPinned, pinnedAtEpochMs
       };
 
       const docId = `match_${id}`;
@@ -1729,13 +1821,70 @@
         createdAt: createdAtMap[docId] || serverTimestamp(),
         updatedAt: serverTimestamp()
       });
-      alert("✓ Match & Multiple Streams published to all PLAYLIVE app users!");
+      alert("✓ Match & Multiple Streams saved and synced to all PLAYLIVE app users!");
+    };
+
+    window.togglePinMatch = async (id) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const m = getMergedMatches().find(x => x.id === id);
+      if (!m) return;
+      const nextPinned = !m.isPinned;
+      const cleanId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const docId = `match_${cleanId}`;
+      const payload = {
+        id: m.id,
+        tournament: m.tournament || "",
+        sport: m.sport || "CRICKET",
+        status: m.status || "LIVE",
+        matchTime: m.matchTime || "",
+        timeOrScore: m.status === "LIVE" ? "Live" : (m.matchTime || ""),
+        team1Name: m.team1Name || "",
+        team1Code: (m.team1Name || "T1").slice(0, 3).toUpperCase(),
+        team1FlagUrl: m.team1FlagUrl || "",
+        team2Name: m.team2Name || "",
+        team2Code: (m.team2Name || "T2").slice(0, 3).toUpperCase(),
+        team2FlagUrl: m.team2FlagUrl || "",
+        isNationalTeam: true,
+        startTimeEpochMs: m.epochMs || m.startTimeEpochMs || Date.now(),
+        streams: m.streams || [],
+        isPinned: nextPinned,
+        pinnedAtEpochMs: nextPinned ? Date.now() : 0
+      };
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "match",
+        title: `${m.team1Name} vs ${m.team2Name}`,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    };
+
+    window.resetServerMatch = async (id) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const docId = `match_${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      await deleteDoc(doc(db, "cloud_items", docId));
     };
 
     window.removeMatch = async (id) => {
-      if (!currentUser) return;
-      const docId = `match_${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-      await deleteDoc(doc(db, "cloud_items", docId));
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const cleanId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const docId = `match_${cleanId}`;
+      if (id.startsWith("pz-")) {
+        // Hide live server match across all PLAYLIVE Android devices
+        await setDoc(doc(db, "cloud_items", docId), {
+          itemType: "match",
+          title: `Hidden ${id}`,
+          payloadJson: JSON.stringify({ id, deleted: true }),
+          visibility: "public",
+          ownerId: currentUser.uid,
+          createdAt: createdAtMap[docId] || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await deleteDoc(doc(db, "cloud_items", docId));
+      }
     };
 
     window.saveHighlight = async () => {

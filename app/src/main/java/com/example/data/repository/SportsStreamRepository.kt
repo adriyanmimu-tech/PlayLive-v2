@@ -688,7 +688,15 @@ class SportsStreamRepository(
             val cloudOverride = remappedOverridesByNewId[m.id] ?: cloudMatchOverrides[m.id]
             val merged = if (cloudOverride != null) {
                 m.copy(
+                    sport = cloudOverride.sport,
+                    status = if (cloudOverride.status != MatchStatus.UNKNOWN) cloudOverride.status else m.status,
                     tournament = cloudOverride.tournament.ifBlank { m.tournament },
+                    team1Name = cloudOverride.team1Name.ifBlank { m.team1Name },
+                    team1Code = cloudOverride.team1Code.ifBlank { m.team1Code },
+                    team1FlagUrl = cloudOverride.team1FlagUrl.ifBlank { m.team1FlagUrl },
+                    team2Name = cloudOverride.team2Name.ifBlank { m.team2Name },
+                    team2Code = cloudOverride.team2Code.ifBlank { m.team2Code },
+                    team2FlagUrl = cloudOverride.team2FlagUrl.ifBlank { m.team2FlagUrl },
                     matchTime = cloudOverride.matchTime.ifBlank { m.matchTime },
                     streams = if (cloudOverride.streams.isNotEmpty()) cloudOverride.streams else m.streams,
                     approvedHighlightUrl = cloudOverride.approvedHighlightUrl ?: m.approvedHighlightUrl,
@@ -697,7 +705,9 @@ class SportsStreamRepository(
                         cloudOverride.broadcastChannels
                     } else {
                         m.broadcastChannels
-                    }
+                    },
+                    isPinned = cloudOverride.isPinned,
+                    pinnedAtEpochMs = cloudOverride.pinnedAtEpochMs
                 )
             } else {
                 m
@@ -782,19 +792,24 @@ class SportsStreamRepository(
             )
         )
 
-        // Order exactly like the reference app:
+        // Order:
+        // 0. PINNED matches (sorted by pinnedAtEpochMs descending, placed at the very top with no pin icon)
         // 1. LIVE matches (in server priority order)
         // 2. UPCOMING matches (sorted by start time ascending so soonest match is first)
         // 3. FINISHED matches (sorted by start time descending so most recent is first)
-        val liveList = enrichedMatches.filter { it.status == MatchStatus.LIVE }
-        val upcomingList = enrichedMatches
+        val pinnedList = enrichedMatches
+            .filter { it.isPinned }
+            .sortedByDescending { it.pinnedAtEpochMs }
+        val unpinnedMatches = enrichedMatches.filter { !it.isPinned }
+        val liveList = unpinnedMatches.filter { it.status == MatchStatus.LIVE }
+        val upcomingList = unpinnedMatches
             .filter { it.status == MatchStatus.UPCOMING || it.status == MatchStatus.UNKNOWN }
             .sortedBy { if (it.startTimeEpochMs > 0L) it.startTimeEpochMs else Long.MAX_VALUE }
-        val finishedList = enrichedMatches
+        val finishedList = unpinnedMatches
             .filter { it.status == MatchStatus.FINISHED }
             .sortedByDescending { it.startTimeEpochMs }
 
-        val combined = (liveList + upcomingList + finishedList)
+        val combined = (pinnedList + liveList + upcomingList + finishedList)
             .distinctBy { "${it.sport.name}_${it.id}" }
 
         _matches.value = combined
@@ -1340,6 +1355,8 @@ class SportsStreamRepository(
             put("competitionId", m.competitionId)
             put("startTimeEpochMs", m.startTimeEpochMs)
             put("isNationalTeam", m.isNationalTeam)
+            put("isPinned", m.isPinned)
+            put("pinnedAtEpochMs", m.pinnedAtEpochMs)
             if (m.sofascoreEventId != null) put("sofascoreEventId", m.sofascoreEventId)
             if (!m.approvedHighlightUrl.isNullOrBlank()) put("approvedHighlightUrl", m.approvedHighlightUrl)
             val streamsArr = JSONArray()
@@ -1429,7 +1446,9 @@ class SportsStreamRepository(
             startTimeEpochMs = obj.optLong("startTimeEpochMs", 0L),
             isNationalTeam = obj.optBoolean("isNationalTeam", sport == SportType.CRICKET),
             sofascoreEventId = sofaId,
-            approvedHighlightUrl = obj.optString("approvedHighlightUrl").ifBlank { null }
+            approvedHighlightUrl = obj.optString("approvedHighlightUrl").ifBlank { null },
+            isPinned = obj.optBoolean("isPinned", false),
+            pinnedAtEpochMs = obj.optLong("pinnedAtEpochMs", 0L)
         )
     }
 

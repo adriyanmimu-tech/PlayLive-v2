@@ -46,16 +46,11 @@ import com.example.data.repository.SportsStreamRepository
 import com.example.player.ExoPlayerManager
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.authStateFlow
-import com.example.ui.auth.onGoogleSignInClicked
-import com.example.ui.auth.signOut
 import com.example.ui.components.*
-import com.example.ui.dialogs.*
 import com.example.ui.screens.*
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.GoldYellow
 import com.example.ui.theme.MyApplicationTheme
-import com.example.ui.theme.NavyDark
-import com.example.ui.theme.NavySurfaceVariant
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.google.firebase.Firebase
@@ -64,8 +59,7 @@ import com.google.firebase.auth.auth
 enum class AppScreen {
     SPLASH,
     MAIN_TABS,
-    PLAYER,
-    ADMIN_PANEL
+    PLAYER
 }
 
 class MainActivity : ComponentActivity() {
@@ -244,14 +238,8 @@ fun FootballLiveTvApp(
     var streamPickerHighlight by remember { mutableStateOf<HighlightItem?>(null) }
     var resolvedHighlightStreams by remember { mutableStateOf<List<StreamSource>>(emptyList()) }
     var isResolvingMatchStreams by remember { mutableStateOf(false) }
-    var showNetworkStreamDialog by remember { mutableStateOf(false) }
-    var showM3UImportDialog by remember { mutableStateOf(false) }
-    var showHighlightsDialog by remember { mutableStateOf(false) }
-    var showScoresDialog by remember { mutableStateOf(false) }
-    var scoresSportTitle by remember { mutableStateOf("Cricket") }
     var showAnnouncementBanner by remember { mutableStateOf(true) }
     var showTelegramDialog by remember { mutableStateOf(false) }
-    var showAdminPinDialog by remember { mutableStateOf(false) }
 
     val isPlayerPlaying by playerManager.isPlaying.collectAsState()
     val currentStream by playerManager.currentStream.collectAsState()
@@ -390,9 +378,9 @@ fun FootballLiveTvApp(
         }
     }
 
-    // 2. Refresh when status filter or scores dialog is explicitly toggled
-    LaunchedEffect(selectedStatus, showScoresDialog) {
-        if (selectedStatus == MatchStatus.FINISHED || showScoresDialog) {
+    // 2. Refresh when status filter is explicitly toggled to FINISHED
+    LaunchedEffect(selectedStatus) {
+        if (selectedStatus == MatchStatus.FINISHED) {
             runCatching { repository.refreshFinishedMatches(force = false) }
         }
     }
@@ -447,18 +435,6 @@ fun FootballLiveTvApp(
             )
         }
 
-        AppScreen.ADMIN_PANEL -> {
-            AdminPanelScreen(
-                repository = repository,
-                onBackClick = {
-                    currentScreen = AppScreen.MAIN_TABS
-                },
-                onTestPlayStream = { stream ->
-                    startPlaying(null, stream.name, listOf(stream))
-                }
-            )
-        }
-
         AppScreen.MAIN_TABS -> {
             BackHandler(enabled = isSearching || selectedTab != NavTab.LIVE_EVENTS) {
                 if (isSearching) {
@@ -474,9 +450,8 @@ fun FootballLiveTvApp(
                         val topTitle = when (selectedTab) {
                             NavTab.HIGHLIGHTS -> "Highlights"
                             NavTab.CATEGORIES -> "Categories"
-                            NavTab.SPORTS -> "Sports"
-                            NavTab.FAVOURITES -> "Favourites"
-                            NavTab.MENU -> "Settings"
+                            NavTab.SPORTS -> "Channels"
+                            NavTab.FAVOURITES -> "Saved"
                             else -> config.appTitle
                         }
                         TopSportsBar(
@@ -858,88 +833,10 @@ fun FootballLiveTvApp(
                                 }
                             )
                         }
-
-                        NavTab.MENU -> {
-                            MenuScreen(
-                                config = config,
-                                userEmail = currentUser?.email,
-                                onNetworkStreamClick = { showNetworkStreamDialog = true },
-                                onPlaylistsClick = { showM3UImportDialog = true },
-                                onHighlightsClick = { selectedTab = NavTab.HIGHLIGHTS },
-                                onCricketScoreClick = {
-                                    scoresSportTitle = "Cricket"
-                                    showScoresDialog = true
-                                },
-                                onFootballScoreClick = {
-                                    scoresSportTitle = "Football"
-                                    showScoresDialog = true
-                                },
-                                onFloatingPlayerClick = {
-                                    if (currentStream == null && matches.isNotEmpty()) {
-                                        val firstLive = matches.firstOrNull {
-                                            it.status == MatchStatus.LIVE && it.publicEnabledStreams().isNotEmpty()
-                                        } ?: matches.firstOrNull { it.publicEnabledStreams().isNotEmpty() }
-                                        if (firstLive != null) {
-                                            startPlaying(firstLive, null, firstLive.publicEnabledStreams())
-                                        }
-                                    }
-                                    onEnterPiP()
-                                },
-                                onForceLowQualityToggle = { lowQuality ->
-                                    repository.updateConfig(config.copy(forceLowQuality = lowQuality))
-                                    currentStream?.let { active ->
-                                        playerManager.playStream(active, lowQuality)
-                                    }
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            if (lowQuality) "Data Saver enabled (SD 480p max)" else "HD/FHD quality unlocked"
-                                        )
-                                    }
-                                },
-                                onAdminPanelClick = { showAdminPinDialog = true },
-                                onGoogleSignInClick = {
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("Connected to Real-Time Cloud Sync!")
-                                            }
-                                        },
-                                        onAuthError = { msg ->
-                                            coroutineScope.launch {
-                                                snackbarHostState.showSnackbar("Cloud Sign-In: $msg")
-                                            }
-                                        },
-                                        scope = coroutineScope
-                                    )
-                                },
-                                onSignOutClick = {
-                                    repository.stopCloudSync()
-                                    signOut(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onSignOutComplete = {},
-                                        scope = coroutineScope
-                                    )
-                                }
-                            )
-                        }
                     }
                 }
             }
         }
-    }
-
-    if (showAdminPinDialog) {
-        AdminPinDialog(
-            correctPin = config.adminPin,
-            onDismiss = { showAdminPinDialog = false },
-            onSuccess = {
-                showAdminPinDialog = false
-                currentScreen = AppScreen.ADMIN_PANEL
-            }
-        )
     }
 
     // Modal: Stream selection & on-demand CREX getSV3 match details
@@ -1049,57 +946,6 @@ fun FootballLiveTvApp(
                 }
             )
         }
-    }
-
-    // Modal: Network stream URL player
-    if (showNetworkStreamDialog) {
-        NetworkStreamDialog(
-            onDismiss = { showNetworkStreamDialog = false },
-            onPlayUrl = { directStream ->
-                startPlaying(null, directStream.name, listOf(directStream))
-            }
-        )
-    }
-
-    // Modal: M3U Playlist Importer
-    if (showM3UImportDialog) {
-        M3UPlaylistImportDialog(
-            onDismiss = { showM3UImportDialog = false },
-            onImport = { playlistData ->
-                coroutineScope.launch {
-                    val count = repository.importM3UPlaylist(playlistData)
-                    snackbarHostState.showSnackbar("Successfully imported $count channels from M3U playlist!")
-                }
-            }
-        )
-    }
-
-    // Modal: Highlights & Replays
-    if (showHighlightsDialog) {
-        HighlightsDialog(
-            highlights = highlights,
-            onPlayHighlight = { highlight ->
-                showHighlightsDialog = false
-                coroutineScope.launch {
-                    val resolvedStreams = repository.resolveHighlightStreamsOnDemand(highlight)
-                    startPlaying(null, highlight.title, resolvedStreams)
-                }
-            },
-            onDismiss = { showHighlightsDialog = false }
-        )
-    }
-
-
-    // Modal: Scores dialog
-    if (showScoresDialog) {
-        LiveScoresModalDialog(
-            sportTitle = scoresSportTitle,
-            matches = matches,
-            onWatchMatch = { match ->
-                openMatchModal(match)
-            },
-            onDismiss = { showScoresDialog = false }
-        )
     }
 
     // Modal: Telegram community dialog (Black Glassmorphism)

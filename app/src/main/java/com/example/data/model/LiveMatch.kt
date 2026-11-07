@@ -42,7 +42,9 @@ data class LiveMatch(
     val isStale: Boolean = false,
     val sofascoreEventId: String? = null,
     val broadcastChannels: List<String> = emptyList(),
-    val approvedHighlightUrl: String? = null
+    val approvedHighlightUrl: String? = null,
+    val isPinned: Boolean = false,
+    val pinnedAtEpochMs: Long = 0L
 ) {
     /**
      * Returns only enabled and valid stream sources sorted by primary/default first,

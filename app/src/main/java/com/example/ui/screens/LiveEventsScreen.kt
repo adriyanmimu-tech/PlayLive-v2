@@ -150,13 +150,14 @@ fun LiveEventsScreen(
             return combined
         }
 
-        val liveInterleaved = interleaveBySport(pool.filter { it.status == MatchStatus.LIVE })
+        val pinnedFirst = pool.filter { it.isPinned }.sortedByDescending { it.pinnedAtEpochMs }
+        val liveInterleaved = interleaveBySport(pool.filter { !it.isPinned && it.status == MatchStatus.LIVE })
         val upcomingHotInterleaved = interleaveBySport(
-            pool.filter { it.status == MatchStatus.UPCOMING || it.status == MatchStatus.UNKNOWN }
+            pool.filter { !it.isPinned && (it.status == MatchStatus.UPCOMING || it.status == MatchStatus.UNKNOWN) }
         )
-        val finishedInterleaved = interleaveBySport(pool.filter { it.status == MatchStatus.FINISHED })
+        val finishedInterleaved = interleaveBySport(pool.filter { !it.isPinned && it.status == MatchStatus.FINISHED })
 
-        (liveInterleaved + upcomingHotInterleaved + finishedInterleaved)
+        (pinnedFirst + liveInterleaved + upcomingHotInterleaved + finishedInterleaved)
             .distinctBy { "${it.sport.name}_${it.id}" }
             .take(10)
     }
