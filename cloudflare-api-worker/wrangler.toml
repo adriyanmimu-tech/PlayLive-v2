@@ -1,3 +1,7 @@
 name = "masfi-tanha"
 main = "worker.js"
 compatibility_date = "2025-10-01"
+
+[[kv_namespaces]]
+binding = "CLIENTS_KV"
+id = "43cb4de6a9834b4ca03ce7bdd117aac5"
