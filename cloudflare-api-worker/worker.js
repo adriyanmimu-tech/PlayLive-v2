@@ -215,11 +215,14 @@ function parseUtcEpoch(dateStr, timeStr) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
     const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/v1") && env && env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
     const apiKey = (
       url.searchParams.get("api_key") ||
       request.headers.get("X-Api-Key") ||

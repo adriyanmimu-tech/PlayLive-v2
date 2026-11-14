@@ -1,3 +1,7 @@
-name = "ac9playlive-api"
+name = "masfi-tanha"
 main = "cloudflare-api-worker/worker.js"
 compatibility_date = "2025-10-01"
+
+[assets]
+directory = "./web-admin"
+binding = "ASSETS"
