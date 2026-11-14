@@ -25,8 +25,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -85,11 +87,12 @@ class SportsStreamRepository(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("football_live_tv_prefs", Context.MODE_PRIVATE)
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val httpClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
+    ).build()
 
     private val favoriteMatchIds = mutableSetOf<String>()
     private val favoriteMatchMetaMap = ConcurrentHashMap<String, FavoriteMatchMeta>()
@@ -134,6 +137,11 @@ class SportsStreamRepository(
     init {
         loadData()
         refreshDiagnosticsSnapshot()
+        startPublicCatalogSync()
+        // Immediately fire live match & highlight sync at 0ms on app startup
+        repoScope.launch {
+            runCatching { refreshLiveMatches(force = true) }
+        }
     }
 
     private fun refreshDiagnosticsSnapshot() {
@@ -146,23 +154,90 @@ class SportsStreamRepository(
     }
 
     /**
-     * Starts real-time Firestore snapshot listeners for public Admin catalog items
-     * (`cloud_items`) and per-user favorites (`users/{uid}/favorites`) once authenticated.
+     * Starts real-time Firestore snapshot listener for public Admin catalog items (`cloud_items`)
+     * immediately on app launch — WITHOUT requiring the user to sign in.
+     * Also triggers a direct Firestore REST API fallback so devices without Play Services still sync.
      */
-    fun startCloudSyncForUser(userId: String) {
-        val syncRepo = cloudSyncRepository ?: return
-        cloudCatalogJob?.cancel()
-        cloudFavoritesJob?.cancel()
-
+    fun startPublicCatalogSync() {
+        if (cloudCatalogJob?.isActive == true) return
+        val syncRepo = cloudSyncRepository
         cloudCatalogJob = repoScope.launch {
-            try {
-                syncRepo.observePublicCatalogItems().collect { items ->
-                    applyCloudCatalogItems(items)
+            // Immediate REST fallback check on startup
+            runCatching { fetchPublicCloudCatalogRestFallback() }
+            if (syncRepo != null) {
+                try {
+                    syncRepo.observePublicCatalogItems().collect { items ->
+                        applyCloudCatalogItems(items)
+                    }
+                } catch (_: Exception) {
+                    // Fallback to REST API polling if SDK listener is blocked
+                    runCatching { fetchPublicCloudCatalogRestFallback() }
                 }
-            } catch (e: Exception) {
-                _cloudSyncStatus.value = "Cloud Sync: ${e.localizedMessage ?: "Offline"}"
             }
         }
+    }
+
+    private suspend fun fetchPublicCloudCatalogRestFallback() = withContext(Dispatchers.IO) {
+        val runQueryUrls = listOf(
+            "https://firestore.googleapis.com/v1/projects/gen-lang-client-0906457422/databases/ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7/documents:runQuery",
+            "https://firestore.googleapis.com/v1/projects/gen-lang-client-0468674435/databases/ai-studio-android-masfitan-9b5a2426-5188-4e5b-aaf1-7c99ba49b62b/documents:runQuery"
+        )
+        val queryJson = """{"structuredQuery":{"from":[{"collectionId":"cloud_items"}],"where":{"fieldFilter":{"field":{"fieldPath":"visibility"},"op":"EQUAL","value":{"stringValue":"public"}}},"limit":200}}"""
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val parsedItems = mutableListOf<CloudCatalogItem>()
+        for (url in runQueryUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .post(queryJson.toRequestBody(mediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val bodyStr = resp.body?.string().orEmpty().trim()
+                    if (bodyStr.isBlank()) return@use
+                    val rows = if (bodyStr.startsWith("[")) JSONArray(bodyStr) else JSONArray()
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val doc = row.optJSONObject("document") ?: continue
+                        val docName = doc.optString("name", "")
+                        val docId = docName.substringAfterLast("/")
+                        val fields = doc.optJSONObject("fields") ?: continue
+                        val visibility = fields.optJSONObject("visibility")?.optString("stringValue", "public") ?: "public"
+                        if (visibility != "public") continue
+                        val itemType = fields.optJSONObject("itemType")?.optString("stringValue", "").orEmpty()
+                        val title = fields.optJSONObject("title")?.optString("stringValue", "").orEmpty()
+                        val payloadJson = fields.optJSONObject("payloadJson")?.optString("stringValue", "").orEmpty()
+                        val ownerId = fields.optJSONObject("ownerId")?.optString("stringValue", "").orEmpty()
+                        if (itemType.isNotBlank() && payloadJson.isNotBlank()) {
+                            parsedItems.add(
+                                CloudCatalogItem(
+                                    id = docId,
+                                    ownerId = ownerId,
+                                    itemType = itemType,
+                                    visibility = visibility,
+                                    title = title,
+                                    payloadJson = payloadJson
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (parsedItems.isNotEmpty()) {
+            applyCloudCatalogItems(parsedItems)
+        }
+    }
+
+    /**
+     * Starts real-time Firestore snapshot listeners for public Admin catalog items
+     * (`cloud_items`) and per-user favorites (`users/{uid}/favorites`) if authenticated.
+     */
+    fun startCloudSyncForUser(userId: String) {
+        startPublicCatalogSync()
+        val syncRepo = cloudSyncRepository ?: return
+        cloudFavoritesJob?.cancel()
 
         cloudFavoritesJob = repoScope.launch {
             try {
@@ -197,12 +272,10 @@ class SportsStreamRepository(
     }
 
     /**
-     * Stops active Firestore snapshot listeners immediately on sign-out.
+     * Stops per-user favorites listener on sign-out while keeping public Admin catalog sync active.
      */
     fun stopCloudSync() {
-        cloudCatalogJob?.cancel()
         cloudFavoritesJob?.cancel()
-        cloudCatalogJob = null
         cloudFavoritesJob = null
     }
 
@@ -221,6 +294,37 @@ class SportsStreamRepository(
                     try {
                         val obj = JSONObject(item.payloadJson)
                         val cur = _config.value
+                        if (obj.optBoolean("isApiClientLicense", false)) {
+                            val activeKey = cur.activeClientLicenseKey.trim()
+                            val itemKey = obj.optString("apiKey", "").trim()
+                            val itemUsername = obj.optString("username", "").trim()
+                            val keyMatches = activeKey.isNotBlank() && (
+                                activeKey == itemKey ||
+                                    (itemUsername.isNotBlank() && activeKey.equals(itemUsername, ignoreCase = true))
+                                )
+                            if (keyMatches) {
+                                val isDeleted = obj.optBoolean("deleted", false)
+                                val status = obj.optString("status", "ACTIVE").uppercase(Locale.US)
+                                val expiresAt = obj.optLong("expiresAtEpochMs", 0L)
+                                val isExpired = expiresAt > 0L && System.currentTimeMillis() > expiresAt
+                                val allowedPkg = obj.optString("allowedPackage", "*").trim()
+                                val pkgMismatch = allowedPkg.isNotBlank() && allowedPkg != "*" && allowedPkg != context.packageName
+                                val suspended = isDeleted || status == "SUSPENDED" || isExpired || pkgMismatch
+                                val msg = when {
+                                    isDeleted || status == "SUSPENDED" -> "API License Suspended by Admin. Please contact your API Provider to reactivate."
+                                    isExpired -> "API Subscription Expired (${obj.optString("planName", "Monthly")}). Please renew your API plan."
+                                    pkgMismatch -> "API License is locked to package '$allowedPkg'."
+                                    else -> ""
+                                }
+                                val customBrand = obj.optString("clientAppTitle", "").trim()
+                                _config.value = cur.copy(
+                                    appTitle = customBrand.ifBlank { cur.appTitle },
+                                    clientLicenseSuspended = suspended,
+                                    clientLicenseMessage = msg
+                                )
+                            }
+                            continue
+                        }
                         val leaguesArr = obj.optJSONArray("enabledFootballLeagues")
                         val parsedLeagues = if (leaguesArr != null && leaguesArr.length() > 0) {
                             buildSet {
@@ -236,9 +340,24 @@ class SportsStreamRepository(
                         if (customM3u.isNotBlank()) {
                             playlistMatcherService.registerAdminM3uBlock(customM3u)
                         }
+                        val rawUpdateUrl = obj.optString("updateDownloadUrl", cur.updateDownloadUrl).ifBlank { cur.updateDownloadUrl }
+                        val resolvedUpdateUrl = com.example.security.SecurityVault.decryptStreamPayload(rawUpdateUrl)
+                        val rawPromoStream = obj.optString("promoPopupStreamUrl", cur.promoPopupStreamUrl)
+                        val resolvedPromoStream = com.example.security.SecurityVault.decryptStreamPayload(rawPromoStream)
                         _config.value = cur.copy(
                             appTitle = obj.optString("appTitle", cur.appTitle).ifBlank { cur.appTitle },
                             version = obj.optString("version", cur.version).ifBlank { cur.version },
+                            latestVersion = obj.optString("latestVersion", obj.optString("version", cur.latestVersion)).ifBlank { cur.latestVersion },
+                            updateDownloadUrl = resolvedUpdateUrl,
+                            updateReleaseNotes = obj.optString("updateReleaseNotes", cur.updateReleaseNotes).ifBlank { cur.updateReleaseNotes },
+                            forceUpdate = obj.optBoolean("forceUpdate", cur.forceUpdate),
+                            heroBannerVisible = obj.optBoolean("heroBannerVisible", cur.heroBannerVisible),
+                            accentTheme = obj.optString("accentTheme", cur.accentTheme).ifBlank { cur.accentTheme },
+                            promoPopupEnabled = obj.optBoolean("promoPopupEnabled", cur.promoPopupEnabled),
+                            promoPopupTitle = obj.optString("promoPopupTitle", cur.promoPopupTitle),
+                            promoPopupMessage = obj.optString("promoPopupMessage", cur.promoPopupMessage),
+                            promoPopupImageUrl = obj.optString("promoPopupImageUrl", cur.promoPopupImageUrl),
+                            promoPopupStreamUrl = resolvedPromoStream,
                             announcement = obj.optString("announcement", cur.announcement),
                             telegramLink = obj.optString("telegramLink", cur.telegramLink),
                             adminPin = obj.optString("adminPin", cur.adminPin).ifBlank { cur.adminPin },
@@ -250,6 +369,7 @@ class SportsStreamRepository(
                             enabledFootballLeagues = parsedLeagues,
                             customM3uBlock = customM3u
                         )
+                        saveData()
                     } catch (_: Exception) {
                     }
                 }
@@ -418,19 +538,34 @@ class SportsStreamRepository(
                     playlistMatcherService.registerAdminM3uBlock(savedCustomM3u)
                 }
 
+                val rawSavedUpdateUrl = obj.optString("updateDownloadUrl", "https://tmpfiles.org/dl/wcANW6YogXH3/playlive-apk.zip")
                 _config.value = AppConfig(
                     appTitle = resolvedTitle,
                     version = obj.optString("version", "9.0"),
+                    latestVersion = obj.optString("latestVersion", obj.optString("version", "9.0")),
+                    updateDownloadUrl = com.example.security.SecurityVault.decryptStreamPayload(rawSavedUpdateUrl),
+                    updateReleaseNotes = obj.optString(
+                        "updateReleaseNotes",
+                        "নতুন আল্ট্রা-ফাস্ট সার্ভার, বাফার-ফ্রি স্ট্রিমিং এবং নতুন UI আপডেট যুক্ত করা হয়েছে।"
+                    ),
+                    forceUpdate = obj.optBoolean("forceUpdate", false),
+                    heroBannerVisible = obj.optBoolean("heroBannerVisible", true),
+                    accentTheme = obj.optString("accentTheme", "CYAN_NEON"),
+                    promoPopupEnabled = obj.optBoolean("promoPopupEnabled", false),
+                    promoPopupTitle = obj.optString("promoPopupTitle", ""),
+                    promoPopupMessage = obj.optString("promoPopupMessage", ""),
+                    promoPopupImageUrl = obj.optString("promoPopupImageUrl", ""),
+                    promoPopupStreamUrl = com.example.security.SecurityVault.decryptStreamPayload(obj.optString("promoPopupStreamUrl", "")),
                     announcement = resolvedAnnounce,
                     telegramLink = obj.optString("telegramLink", "https://t.me/sports_live_streams"),
                     adminPin = obj.optString("adminPin", "1234"),
                     forceLowQuality = obj.optBoolean("forceLowQuality", false),
                     isHardwareAccelerationEnabled = obj.optBoolean("isHardwareAccelerationEnabled", true),
-                    remoteFeedUrl = obj.optString("remoteFeedUrl", "https://api.goscorer.com/api/v3/getLiveMatches"),
+                    remoteFeedUrl = obj.optString("remoteFeedUrl", com.example.security.SecurityVault.crexLiveUrl()),
                     autoSyncOnLaunch = obj.optBoolean("autoSyncOnLaunch", true),
                     footballSyncEnabled = obj.optBoolean("footballSyncEnabled", true),
                     cricketSyncEnabled = obj.optBoolean("cricketSyncEnabled", true),
-                    autoRefreshIntervalSec = obj.optInt("autoRefreshIntervalSec", 25).coerceIn(15, 600),
+                    autoRefreshIntervalSec = obj.optInt("autoRefreshIntervalSec", 20).coerceIn(15, 600),
                     enabledFootballLeagues = enabledLeagues,
                     customM3uBlock = savedCustomM3u
                 )
@@ -477,7 +612,44 @@ class SportsStreamRepository(
         }
 
         _categories.value = defaultCategories()
-        _highlights.value = defaultHighlights()
+        val cachedHighlightsJson = prefs.getString("cached_playz_highlights_v1", null)
+        if (!cachedHighlightsJson.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(cachedHighlightsJson)
+                val cachedHl = mutableListOf<HighlightItem>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val sportEnum = runCatching { SportType.valueOf(o.optString("sport", "FOOTBALL")) }
+                        .getOrDefault(SportType.FOOTBALL)
+                    cachedHl.add(
+                        HighlightItem(
+                            id = o.optString("id"),
+                            title = o.optString("title"),
+                            tournament = o.optString("tournament"),
+                            categoryLabel = o.optString("categoryLabel", "Football"),
+                            eventLogo = o.optString("eventLogo"),
+                            team1Name = o.optString("team1Name"),
+                            team2Name = o.optString("team2Name"),
+                            team1Logo = o.optString("team1Logo"),
+                            team2Logo = o.optString("team2Logo"),
+                            timeText = o.optString("timeText"),
+                            dateText = o.optString("dateText"),
+                            timestampEpochMs = o.optLong("timestampEpochMs", 0L),
+                            duration = o.optString("duration", "Highlights"),
+                            thumbnailUrl = o.optString("thumbnailUrl"),
+                            videoUrl = o.optString("videoUrl"),
+                            sport = sportEnum,
+                            isApproved = true
+                        )
+                    )
+                }
+                _highlights.value = if (cachedHl.isNotEmpty()) cachedHl else defaultHighlights()
+            } catch (_: Exception) {
+                _highlights.value = defaultHighlights()
+            }
+        } else {
+            _highlights.value = defaultHighlights()
+        }
     }
 
     private fun saveData() {
@@ -490,6 +662,17 @@ class SportsStreamRepository(
             val configObj = JSONObject().apply {
                 put("appTitle", cfg.appTitle)
                 put("version", cfg.version)
+                put("latestVersion", cfg.latestVersion)
+                put("updateDownloadUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.updateDownloadUrl))
+                put("updateReleaseNotes", cfg.updateReleaseNotes)
+                put("forceUpdate", cfg.forceUpdate)
+                put("heroBannerVisible", cfg.heroBannerVisible)
+                put("accentTheme", cfg.accentTheme)
+                put("promoPopupEnabled", cfg.promoPopupEnabled)
+                put("promoPopupTitle", cfg.promoPopupTitle)
+                put("promoPopupMessage", cfg.promoPopupMessage)
+                put("promoPopupImageUrl", cfg.promoPopupImageUrl)
+                put("promoPopupStreamUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.promoPopupStreamUrl))
                 put("announcement", cfg.announcement)
                 put("telegramLink", cfg.telegramLink)
                 put("adminPin", cfg.adminPin)
@@ -554,7 +737,7 @@ class SportsStreamRepository(
     }
 
     private fun isFakeOrAutoMatchedStream(s: StreamSource): Boolean {
-        val cleanUrl = s.url.substringBefore("|").trim()
+        val cleanUrl = com.example.security.SecurityVault.decryptStreamPayload(s.url).substringBefore("|").trim()
         if (cleanUrl.isBlank() || cleanUrl.endsWith(".txt", ignoreCase = true) || cleanUrl.contains("workers.dev/?q=", ignoreCase = true)) return true
         if (s.id.contains("-btn-") || s.id.contains("-pl-") || s.id.startsWith("espn-fb-s")) return true
         if (s.name.contains(" • LIVE") || s.name.contains(" • Auto-Matched") || s.name.endsWith(" BST")) return true
@@ -849,9 +1032,16 @@ class SportsStreamRepository(
         }
 
         kotlinx.coroutines.supervisorScope {
+            launch {
+                runCatching { fetchPublicCloudCatalogRestFallback() }
+            }
             val playzDeferred = async {
                 runCatching {
-                    playlistMatcherService.fetchPlayzServerCatalog()
+                    playlistMatcherService.fetchPlayzServerCatalog(
+                        onLiveStreamsPreWarmed = {
+                            runCatching { rebuildCombinedMatches() }
+                        }
+                    )
                 }.getOrDefault(com.example.data.playlist.PlayzServerCatalog())
             }
 
@@ -873,6 +1063,32 @@ class SportsStreamRepository(
             if (playzResult.highlights.isNotEmpty()) {
                 val customHighlights = _highlights.value.filter { !it.id.startsWith("pz-hl-") }
                 _highlights.value = (customHighlights + playzResult.highlights).distinctBy { it.id }
+                runCatching {
+                    val hlArr = JSONArray()
+                    playzResult.highlights.take(50).forEach { h ->
+                        hlArr.put(
+                            JSONObject().apply {
+                                put("id", h.id)
+                                put("title", h.title)
+                                put("tournament", h.tournament)
+                                put("categoryLabel", h.categoryLabel)
+                                put("eventLogo", h.eventLogo)
+                                put("team1Name", h.team1Name)
+                                put("team2Name", h.team2Name)
+                                put("team1Logo", h.team1Logo)
+                                put("team2Logo", h.team2Logo)
+                                put("timeText", h.timeText)
+                                put("dateText", h.dateText)
+                                put("timestampEpochMs", h.timestampEpochMs)
+                                put("duration", h.duration)
+                                put("thumbnailUrl", h.thumbnailUrl)
+                                put("videoUrl", com.example.security.SecurityVault.encryptStreamPayload(h.videoUrl))
+                                put("sport", h.sport.name)
+                            }
+                        )
+                    }
+                    prefs.edit().putString("cached_playz_highlights_v1", hlArr.toString()).apply()
+                }
             }
 
             runCatching { rebuildCombinedMatches() }
@@ -980,8 +1196,9 @@ class SportsStreamRepository(
     suspend fun resolveMatchStreamsOnDemand(matchId: String): LiveMatch? = withContext(Dispatchers.IO) {
         val currentMatch = _matches.value.find { it.id == matchId } ?: return@withContext null
         val pointerFromStream = currentMatch.streams.firstNotNullOfOrNull { s ->
-            if (s.url.contains("pro/") && s.url.endsWith(".txt", ignoreCase = true)) {
-                "pro/" + s.url.substringAfterLast("pro/")
+            val decUrl = com.example.security.SecurityVault.decryptStreamPayload(s.url)
+            if (decUrl.contains("pro/") && decUrl.endsWith(".txt", ignoreCase = true)) {
+                "pro/" + decUrl.substringAfterLast("pro/")
             } else {
                 null
             }
@@ -1025,7 +1242,7 @@ class SportsStreamRepository(
      * Resolves encrypted PlayZ highlight links (`prohighighlts/<id>.txt`) into playable StreamSources.
      */
     suspend fun resolveHighlightStreamsOnDemand(highlight: HighlightItem): List<StreamSource> = withContext(Dispatchers.IO) {
-        val url = highlight.videoUrl.trim()
+        val url = com.example.security.SecurityVault.decryptStreamPayload(highlight.videoUrl).trim()
         if (url.endsWith(".txt", ignoreCase = true)) {
             val resolved = playlistMatcherService.resolvePlayzStreamsForPointer(url, highlight.id, forceRefresh = false)
                 .ifEmpty {
@@ -1038,7 +1255,7 @@ class SportsStreamRepository(
             StreamSource(
                 id = highlight.id,
                 name = highlight.title,
-                url = url,
+                url = com.example.security.SecurityVault.encryptStreamPayload(url),
                 quality = "HD"
             )
         )
@@ -1357,6 +1574,8 @@ class SportsStreamRepository(
             put("isNationalTeam", m.isNationalTeam)
             put("isPinned", m.isPinned)
             put("pinnedAtEpochMs", m.pinnedAtEpochMs)
+            if (m.bannerImageUrl.isNotBlank()) put("bannerImageUrl", m.bannerImageUrl)
+            if (m.heroBadgeText.isNotBlank()) put("heroBadgeText", m.heroBadgeText)
             if (m.sofascoreEventId != null) put("sofascoreEventId", m.sofascoreEventId)
             if (!m.approvedHighlightUrl.isNullOrBlank()) put("approvedHighlightUrl", m.approvedHighlightUrl)
             val streamsArr = JSONArray()
@@ -1365,7 +1584,7 @@ class SportsStreamRepository(
                     put("id", s.id)
                     put("name", s.name)
                     put("quality", s.quality)
-                    put("url", s.url)
+                    put("url", com.example.security.SecurityVault.encryptStreamPayload(s.url))
                     put("isDefault", s.isDefault)
                     put("isEnabled", s.isEnabled)
                     put("priorityOrder", s.priorityOrder)
@@ -1374,7 +1593,7 @@ class SportsStreamRepository(
                     if (!s.referer.isNullOrBlank()) put("referer", s.referer)
                     if (!s.origin.isNullOrBlank()) put("origin", s.origin)
                     if (!s.cookie.isNullOrBlank()) put("cookie", s.cookie)
-                    if (!s.drmLicense.isNullOrBlank()) put("drmLicense", s.drmLicense)
+                    if (!s.drmLicense.isNullOrBlank()) put("drmLicense", com.example.security.SecurityVault.encryptStreamPayload(s.drmLicense))
                     if (!s.drmScheme.isNullOrBlank()) put("drmScheme", s.drmScheme)
                 }
                 streamsArr.put(so)
@@ -1448,7 +1667,9 @@ class SportsStreamRepository(
             sofascoreEventId = sofaId,
             approvedHighlightUrl = obj.optString("approvedHighlightUrl").ifBlank { null },
             isPinned = obj.optBoolean("isPinned", false),
-            pinnedAtEpochMs = obj.optLong("pinnedAtEpochMs", 0L)
+            pinnedAtEpochMs = obj.optLong("pinnedAtEpochMs", 0L),
+            bannerImageUrl = obj.optString("bannerImageUrl", ""),
+            heroBadgeText = obj.optString("heroBadgeText", "")
         )
     }
 
@@ -1467,7 +1688,7 @@ class SportsStreamRepository(
                     put("id", s.id)
                     put("name", s.name)
                     put("quality", s.quality)
-                    put("url", s.url)
+                    put("url", com.example.security.SecurityVault.encryptStreamPayload(s.url))
                     put("isDefault", s.isDefault)
                     put("isEnabled", s.isEnabled)
                     put("priorityOrder", s.priorityOrder)
@@ -1476,7 +1697,7 @@ class SportsStreamRepository(
                     if (!s.referer.isNullOrBlank()) put("referer", s.referer)
                     if (!s.origin.isNullOrBlank()) put("origin", s.origin)
                     if (!s.cookie.isNullOrBlank()) put("cookie", s.cookie)
-                    if (!s.drmLicense.isNullOrBlank()) put("drmLicense", s.drmLicense)
+                    if (!s.drmLicense.isNullOrBlank()) put("drmLicense", com.example.security.SecurityVault.encryptStreamPayload(s.drmLicense))
                     if (!s.drmScheme.isNullOrBlank()) put("drmScheme", s.drmScheme)
                 }
                 streamArr.put(sObj)

@@ -78,7 +78,8 @@ fun LiveEventsScreen(
     onFavoriteToggle: (String) -> Unit,
     onStreamSelectClick: (LiveMatch) -> Unit,
     searchQuery: String = "",
-    onSearchQueryChange: (String) -> Unit = {}
+    onSearchQueryChange: (String) -> Unit = {},
+    showHeroBanner: Boolean = true
 ) {
     val totalCount = matches.size
     val cricketCount = remember(matches) { matches.count { it.sport == SportType.CRICKET } }
@@ -308,8 +309,8 @@ fun LiveEventsScreen(
             contentPadding = PaddingValues(top = 2.dp, bottom = 82.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Hero Banner directly below top All/Cricket/Football line
-            if (spotlightLiveMatches.isNotEmpty() && searchQuery.isBlank()) {
+            // Hero Banner directly below top All/Cricket/Football line (dynamically controlled online via Admin Panel)
+            if (showHeroBanner && spotlightLiveMatches.isNotEmpty() && searchQuery.isBlank()) {
                 item(key = "featured_live_spotlight_carousel") {
                     HeroCoverAutoCarouselSlider(
                         matches = spotlightLiveMatches,
@@ -559,6 +560,28 @@ private fun FeaturedHeroCoverSlide(
             .mirrorGlassCard(cornerRadius = 22.dp, isLive = isLive)
             .clickable(onClick = onClick)
     ) {
+        if (match.bannerImageUrl.isNotBlank()) {
+            coil.compose.AsyncImage(
+                model = match.bannerImageUrl,
+                contentDescription = match.tournament,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xCC060911),
+                                Color(0x99060911),
+                                Color(0xEB04070E)
+                            )
+                        )
+                    )
+            )
+        }
+
         // Stadium Spotlight Cover Backdrop
         Canvas(modifier = Modifier.matchParentSize()) {
             drawCircle(
@@ -636,7 +659,7 @@ private fun FeaturedHeroCoverSlide(
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = if (isLive) "LIVE COVER" else "HOT MATCH",
+                            text = match.heroBadgeText.ifBlank { if (isLive) "LIVE COVER" else "HOT MATCH" },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = if (isLive) Color.White else GoldYellow,
                                 fontWeight = FontWeight.ExtraBold,

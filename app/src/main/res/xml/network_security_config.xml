@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        PlayLive High-Security TLS Configuration:
+        Strictly trusts ONLY official OS system root CAs (src="system").
+        User-installed MITM certificates (src="user") used by HttpCanary, Reqable,
+        PCAPdroid, Charles, Fiddler, Burp Suite, and AdGuard are strictly rejected
+        across both release and debug builds.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" overridePins="false" />
+        </trust-anchors>
+    </base-config>
+
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" overridePins="false" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

@@ -90,8 +90,8 @@ service cloud.firestore {
     }
 
     match /cloud_items/{itemId} {
-      allow get: if isSignedIn() && isValidId(itemId) && existing().visibility == 'public';
-      allow list: if isSignedIn() && existing().visibility == 'public';
+      allow get: if isValidId(itemId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
 
       allow create: if isSignedIn() &&
         isValidId(itemId) &&

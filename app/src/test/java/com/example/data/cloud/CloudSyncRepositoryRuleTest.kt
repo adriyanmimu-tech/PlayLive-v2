@@ -52,20 +52,17 @@ class CloudSyncRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
 
     @Test
-    fun observePublicCatalogItems_unauthenticatedUser_failsWithPermissionDenied() = runBlocking {
+    fun upsertPublicCatalogItem_unauthenticatedUser_failsWithPermissionDenied() = runBlocking {
         auth.signOut()
         val repo = CloudSyncRepository(firestore, auth)
+        val rawId = "unauth_${UUID.randomUUID()}"
 
-        val caught = runCatching {
-            withTimeout(FLOW_TIMEOUT_MS) {
-                repo.observePublicCatalogItems().first()
-            }
-        }.exceptionOrNull()
-
-        val fsEx = checkNotNull(caught?.unwrapFirestoreException()) {
-            "Expected nested FirebaseFirestoreException, got $caught"
+        val upsertRes = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.upsertPublicCatalogItem(rawId, "match", "IND vs PAK", "{\"id\":\"$rawId\"}")
         }
-        assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, fsEx.code)
+        assertTrue(upsertRes.isFailure)
+        val fsEx = upsertRes.exceptionOrNull()?.unwrapFirestoreException()
+        assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, fsEx?.code)
     }
 
     @Test

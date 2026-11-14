@@ -27,7 +27,7 @@ fun SplashScreen(
     onSplashFinished: () -> Unit
 ) {
     LaunchedEffect(Unit) {
-        delay(550)
+        delay(120)
         onSplashFinished()
     }
 

@@ -3,9 +3,10 @@
 -renamesourcefileattribute SourceFile
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Keep all application classes and models 100% intact to prevent any R8 runtime issues
-# while allowing R8 to strip unused third-party library classes (Guava, Protobuf, OkHttp, etc.)
--keep class com.example.** { *; }
+# Keep MainActivity and all data models intact while allowing R8 to strip unused auth/library classes
+-keep class com.example.MainActivity { *; }
+-keep class com.example.data.model.** { *; }
+-keep class com.example.data.cloud.** { *; }
 -dontwarn com.example.**
 
 # Media3 / ExoPlayer constructors loaded via reflection

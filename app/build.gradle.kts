@@ -40,13 +40,31 @@ android {
 
   buildTypes {
     release {
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+  }
+  androidResources {
+    localeFilters += listOf("en", "bn")
+  }
+  packaging {
+    resources {
+      excludes += setOf(
+        "/**/*.proto",
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/LICENSE*",
+        "/META-INF/NOTICE*",
+        "/META-INF/*.kotlin_module",
+        "/META-INF/*.version",
+        "/kotlin/**",
+        "/*.properties",
+        "/DebugProbesKt.bin"
+      )
     }
   }
   compileOptions {
@@ -91,9 +109,10 @@ dependencies {
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
+  // Commented out unused Google Sign-In UI dependencies (users do not need to log in on the Android app)
+  // implementation(libs.androidx.credentials)
+  // implementation(libs.androidx.credentials.play.services)
+  // implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.okhttp)

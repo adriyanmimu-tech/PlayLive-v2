@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -35,7 +36,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -44,7 +44,7 @@ import coil.request.CachePolicy
 import com.example.data.model.*
 import com.example.data.repository.SportsStreamRepository
 import com.example.player.ExoPlayerManager
-import com.example.ui.auth.attemptAutoSignIn
+import com.example.security.SecurityVault
 import com.example.ui.auth.authStateFlow
 import com.example.ui.components.*
 import com.example.ui.screens.*
@@ -168,7 +168,6 @@ fun FootballLiveTvApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val authFlow = remember(context) {
         if (com.example.ui.auth.isFirebaseReady(context)) {
@@ -187,17 +186,7 @@ fun FootballLiveTvApp(
     val currentUser by authFlow.collectAsState(initial = initialUser)
 
     LaunchedEffect(Unit) {
-        if (currentUser == null && com.example.ui.auth.isFirebaseReady(context)) {
-            runCatching {
-                attemptAutoSignIn(
-                    context = context,
-                    credentialManager = credentialManager,
-                    onAuthSuccess = {},
-                    onUnauthenticated = {},
-                    scope = coroutineScope
-                )
-            }
-        }
+        runCatching { repository.startPublicCatalogSync() }
     }
 
     LaunchedEffect(currentUser?.uid) {
@@ -205,7 +194,7 @@ fun FootballLiveTvApp(
         if (uid != null) {
             runCatching { repository.startCloudSyncForUser(uid) }
         } else {
-            runCatching { repository.stopCloudSync() }
+            runCatching { repository.startPublicCatalogSync() }
         }
     }
 
@@ -216,8 +205,28 @@ fun FootballLiveTvApp(
     val highlights by repository.highlights.collectAsState()
     val config by repository.config.collectAsState()
 
-    var currentScreen by remember { mutableStateOf(AppScreen.SPLASH) }
+    var currentScreen by remember { mutableStateOf(AppScreen.MAIN_TABS) }
     var selectedTab by remember { mutableStateOf(NavTab.LIVE_EVENTS) }
+    var securityThreatReport by remember {
+        mutableStateOf(com.example.security.AppSecurityShield.inspectEnvironment(context))
+    }
+
+    // Re-verify anti-sniffer / anti-proxy / anti-hook shield whenever app resumes or screen changes
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
+                val report = com.example.security.AppSecurityShield.inspectEnvironment(context)
+                securityThreatReport = report
+                if (report.isThreatDetected) {
+                    playerManager.stopAndClear()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     // Active playback target
     var activeMatch by remember { mutableStateOf<LiveMatch?>(null) }
@@ -240,6 +249,21 @@ fun FootballLiveTvApp(
     var isResolvingMatchStreams by remember { mutableStateOf(false) }
     var showAnnouncementBanner by remember { mutableStateOf(true) }
     var showTelegramDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var dismissedUpdateVersion by remember { mutableStateOf("") }
+
+    val hasUpdateAvailable = remember(config.latestVersion, config.updateDownloadUrl) {
+        val targetVer = config.latestVersion.trim()
+        targetVer.isNotBlank() &&
+            targetVer != AppConfig.INSTALLED_APP_VERSION &&
+            config.updateDownloadUrl.isNotBlank()
+    }
+
+    LaunchedEffect(hasUpdateAvailable, config.latestVersion, config.forceUpdate) {
+        if (hasUpdateAvailable && (config.forceUpdate || dismissedUpdateVersion != config.latestVersion)) {
+            showUpdateDialog = true
+        }
+    }
 
     val isPlayerPlaying by playerManager.isPlaying.collectAsState()
     val currentStream by playerManager.currentStream.collectAsState()
@@ -274,30 +298,57 @@ fun FootballLiveTvApp(
     }
 
     fun startPlaying(match: LiveMatch?, title: String?, streams: List<StreamSource>) {
+        val check = com.example.security.AppSecurityShield.inspectEnvironment(context)
+        securityThreatReport = check
+        if (check.isThreatDetected) {
+            playerManager.stopAndClear()
+            return
+        }
         val nonPointerStreams = streams.filter { s ->
-            val cleanUrl = s.url.substringBefore("|").trim()
+            val cleanUrl = com.example.security.SecurityVault.decryptStreamPayload(s.url)
+                .substringBefore("|")
+                .trim()
             s.isEnabled &&
                 cleanUrl.isNotBlank() &&
                 !cleanUrl.endsWith(".txt", ignoreCase = true) &&
                 !cleanUrl.contains("workers.dev/?q=", ignoreCase = true)
         }
+        val orderedStreams = nonPointerStreams.mapIndexed { idx, s ->
+            s.copy(isDefault = idx == 0)
+        }
         // Always stop & clear any previously playing stream before switching to a new match/channel
         playerManager.stopAndClear()
         activeMatch = match
         activeChannelTitle = title
-        activeStreams = nonPointerStreams
+        activeStreams = orderedStreams
         playerManager.setFallbackCandidates(activeStreams, config.forceLowQuality)
+        if (orderedStreams.isNotEmpty()) {
+            playerManager.playStream(orderedStreams.first(), config.forceLowQuality)
+        }
         if (match != null) {
+            val initiallySelectedId = orderedStreams.firstOrNull()?.id
             coroutineScope.launch {
                 val resolved = repository.resolveMatchStreamsOnDemand(match.id)
                 if (resolved != null && activeMatch?.id == match.id) {
                     activeMatch = resolved
                     val resolvedList = resolved.publicEnabledStreams()
-                    activeStreams = resolvedList
-                    playerManager.setFallbackCandidates(resolvedList, config.forceLowQuality)
-                    if (nonPointerStreams.isEmpty() && resolvedList.isNotEmpty()) {
-                        val def = resolvedList.find { it.isDefault } ?: resolvedList.first()
-                        playerManager.playStream(def, config.forceLowQuality)
+                    if (resolvedList.isNotEmpty()) {
+                        val reordered = if (initiallySelectedId != null) {
+                            val chosen = resolvedList.find { it.id == initiallySelectedId }
+                            if (chosen != null) {
+                                listOf(chosen.copy(isDefault = true)) +
+                                    resolvedList.filter { it.id != initiallySelectedId }.map { it.copy(isDefault = false) }
+                            } else {
+                                resolvedList
+                            }
+                        } else {
+                            resolvedList
+                        }
+                        activeStreams = reordered
+                        playerManager.setFallbackCandidates(reordered, config.forceLowQuality)
+                        if (orderedStreams.isEmpty()) {
+                            playerManager.playStream(reordered.first(), config.forceLowQuality)
+                        }
                     }
                 }
             }
@@ -306,10 +357,6 @@ fun FootballLiveTvApp(
                     repository.loadMatchDetailOnDemand(match.id, force = false)
                 }
             }
-        }
-        if (nonPointerStreams.isNotEmpty()) {
-            val defaultStream = nonPointerStreams.find { it.isDefault } ?: nonPointerStreams.first()
-            playerManager.playStream(defaultStream, config.forceLowQuality)
         }
         currentScreen = AppScreen.PLAYER
     }
@@ -372,7 +419,7 @@ fun FootballLiveTvApp(
                 if (currentScreen != AppScreen.PLAYER && !isInPipMode) {
                     runCatching { repository.refreshLiveMatches(force = false) }
                 }
-                val intervalMs = config.autoRefreshIntervalSec.coerceIn(25, 120) * 1000L
+                val intervalMs = config.autoRefreshIntervalSec.coerceIn(15, 120) * 1000L
                 delay(intervalMs)
             }
         }
@@ -383,6 +430,123 @@ fun FootballLiveTvApp(
         if (selectedStatus == MatchStatus.FINISHED) {
             runCatching { repository.refreshFinishedMatches(force = false) }
         }
+    }
+
+    // Block all UI & stream access if a packet sniffer, proxy, MITM certificate, or hook tool is active
+    if (securityThreatReport.isThreatDetected) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, Color(0xFFFF2E54).copy(alpha = 0.6f), RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Security Shield",
+                    tint = Color(0xFFFF2E54),
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = securityThreatReport.title.ifBlank { "PLAYLIVE SECURITY SHIELD" },
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = securityThreatReport.detailMessage,
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = {
+                        securityThreatReport = com.example.security.AppSecurityShield.inspectEnvironment(context)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Re-Scan Device Security", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        return
+    }
+
+    // Real-Time Commercial API License Kill-Switch (Blocks Client APK if Admin suspends or expires their API Key)
+    if (config.clientLicenseSuspended) {
+        LaunchedEffect(Unit) {
+            playerManager.stopAndClear()
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, GoldYellow.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "API License Locked",
+                    tint = GoldYellow,
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "API LICENSE SUSPENDED / EXPIRED",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = config.clientLicenseMessage.ifBlank {
+                        "Your PlayLive Commercial API subscription is currently inactive. Please contact the API Administrator to renew your monthly license."
+                    },
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            runCatching { repository.refreshLiveMatches(force = true) }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Re-Check License Status", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        return
     }
 
     // Top Level Navigation
@@ -486,7 +650,10 @@ fun FootballLiveTvApp(
                             onCloseSearch = {
                                 isSearching = false
                                 searchQuery = ""
-                            }
+                            },
+                            hasUpdateAvailable = hasUpdateAvailable,
+                            onUpdateClick = { showUpdateDialog = true },
+                            accentTheme = config.accentTheme
                         )
 
                         // Announcement Banner (Frosted White Glass)
@@ -746,7 +913,8 @@ fun FootballLiveTvApp(
                                     openMatchModal(match)
                                 },
                                 searchQuery = searchQuery,
-                                onSearchQueryChange = { searchQuery = it }
+                                onSearchQueryChange = { searchQuery = it },
+                                showHeroBanner = config.heroBannerVisible
                             )
                         }
 
@@ -900,6 +1068,8 @@ fun FootballLiveTvApp(
                 },
                 broadcastChannels = latestMatch.broadcastChannels,
                 onStreamSelected = { selected ->
+                    showStreamPickerModal = false
+                    streamPickerMatch = null
                     startPlaying(latestMatch, null, listOf(selected) + pubStreams.filter { it.id != selected.id })
                 },
                 onDismiss = {
@@ -916,6 +1086,8 @@ fun FootballLiveTvApp(
                 matchTournament = currentChannel.category.uppercase(),
                 matchStatus = "LIVE",
                 onStreamSelected = { selected ->
+                    showStreamPickerModal = false
+                    streamPickerChannel = null
                     startPlaying(null, currentChannel.name, listOf(selected) + pubStreams.filter { it.id != selected.id })
                 },
                 onDismiss = {
@@ -993,4 +1165,190 @@ fun FootballLiveTvApp(
             containerColor = Color(0xFF0A0E17)
         )
     }
+
+    // Modal: In-App Online Update & Live UI Sync Dialog (Mirror Glassmorphism)
+    if (showUpdateDialog || (hasUpdateAvailable && config.forceUpdate)) {
+        val isNewVersionAvailable = config.latestVersion.isNotBlank() &&
+            config.latestVersion.trim() != AppConfig.INSTALLED_APP_VERSION &&
+            config.updateDownloadUrl.isNotBlank()
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!config.forceUpdate) {
+                    showUpdateDialog = false
+                    dismissedUpdateVersion = config.latestVersion.trim()
+                }
+            },
+            modifier = Modifier.border(
+                width = 1.dp,
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color(0xFF22C55E).copy(alpha = 0.65f), Color.White.copy(alpha = 0.16f))
+                ),
+                shape = RoundedCornerShape(22.dp)
+            ),
+            shape = RoundedCornerShape(22.dp),
+            icon = {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = if (isNewVersionAvailable) Color(0xFF22C55E) else CyanAccent
+                )
+            },
+            title = {
+                Text(
+                    text = if (isNewVersionAvailable) {
+                        "New Update Available (v${config.latestVersion})"
+                    } else {
+                        "Online App Update & Live UI Sync"
+                    },
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Installed Version: v${AppConfig.INSTALLED_APP_VERSION} • Latest Cloud Version: v${config.latestVersion}",
+                        color = Color(0xFF22C55E),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = config.updateReleaseNotes.ifBlank {
+                            "Live UI changes, match cards, Hero banners, and stream servers update automatically in real time without reinstalling. Tap below to download the latest APK directly inside the app."
+                        },
+                        color = TextSecondary,
+                        fontSize = 12.5.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetUrl = SecurityVault.decryptStreamPayload(config.updateDownloadUrl).trim()
+                        if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (!config.forceUpdate) {
+                            showUpdateDialog = false
+                            dismissedUpdateVersion = config.latestVersion.trim()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E))
+                ) {
+                    Text("Download Update (1-Click)", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                if (!config.forceUpdate) {
+                    TextButton(
+                        onClick = {
+                            showUpdateDialog = false
+                            dismissedUpdateVersion = config.latestVersion.trim()
+                        }
+                    ) {
+                        Text("Later", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+            },
+            containerColor = Color(0xFF0A0E17)
+        )
+    }
+
+    // Modal: Promotional Match Poster Popup (Controlled Live from Admin Panel)
+    var dismissedPromoKey by remember { mutableStateOf("") }
+    val currentPromoKey = "${config.promoPopupTitle}_${config.promoPopupImageUrl}_${config.promoPopupStreamUrl}"
+    val activeThemeColor = when (config.accentTheme.uppercase()) {
+        "GOLD_VIP" -> GoldYellow
+        "CRICKET_GREEN" -> Color(0xFF22C55E)
+        "FOOTBALL_RED" -> Color(0xFFF43F5E)
+        else -> CyanAccent
+    }
+
+    if (config.promoPopupEnabled && config.promoPopupTitle.isNotBlank() && dismissedPromoKey != currentPromoKey) {
+        AlertDialog(
+            onDismissRequest = { dismissedPromoKey = currentPromoKey },
+            modifier = Modifier.border(
+                width = 1.2.dp,
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(activeThemeColor.copy(alpha = 0.85f), Color.White.copy(alpha = 0.18f))
+                ),
+                shape = RoundedCornerShape(24.dp)
+            ),
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = config.promoPopupTitle,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (config.promoPopupImageUrl.isNotBlank()) {
+                        coil.compose.AsyncImage(
+                            model = config.promoPopupImageUrl,
+                            contentDescription = config.promoPopupTitle,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(155.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+                        )
+                    }
+                    if (config.promoPopupMessage.isNotBlank()) {
+                        Text(
+                            text = config.promoPopupMessage,
+                            color = TextSecondary,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (config.promoPopupStreamUrl.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            val decStream = SecurityVault.decryptStreamPayload(config.promoPopupStreamUrl).trim()
+                            dismissedPromoKey = currentPromoKey
+                            if (decStream.startsWith("http://") || decStream.startsWith("https://")) {
+                                startPlaying(
+                                    match = null,
+                                    title = config.promoPopupTitle,
+                                    streams = listOf(
+                                        StreamSource(
+                                            id = "promo-live",
+                                            name = config.promoPopupTitle,
+                                            quality = "FHD",
+                                            url = decStream,
+                                            isDefault = true,
+                                            isEnabled = true
+                                        )
+                                    )
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = activeThemeColor)
+                    ) {
+                        Text("▶ Watch Live Now", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismissedPromoKey = currentPromoKey }) {
+                    Text("Close", color = TextSecondary, fontSize = 12.sp)
+                }
+            },
+            containerColor = Color(0xFF0A0E17)
+        )
+    }
 }
+
+

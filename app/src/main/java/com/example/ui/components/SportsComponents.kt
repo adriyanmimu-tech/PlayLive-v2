@@ -66,8 +66,17 @@ fun TopSportsBar(
     searchQuery: String = "",
     isSearching: Boolean = false,
     onSearchQueryChange: (String) -> Unit = {},
-    onCloseSearch: () -> Unit = {}
+    onCloseSearch: () -> Unit = {},
+    hasUpdateAvailable: Boolean = false,
+    onUpdateClick: () -> Unit = {},
+    accentTheme: String = "CYAN_NEON"
 ) {
+    val activeAccent = when (accentTheme.uppercase()) {
+        "GOLD_VIP" -> GoldYellow
+        "CRICKET_GREEN" -> LiveGreen
+        "FOOTBALL_RED" -> LiveRed
+        else -> CyanAccent
+    }
     Surface(
         color = Color.Black.copy(alpha = 0.55f),
         modifier = Modifier
@@ -172,13 +181,13 @@ fun TopSportsBar(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(MirrorGlassBg)
-                                .border(1.dp, MirrorGlassBorder, RoundedCornerShape(6.dp))
+                                .border(1.dp, activeAccent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 5.dp, vertical = 1.5.dp)
                         ) {
                             Text(
                                 text = "PRO",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    color = CyanAccent,
+                                    color = activeAccent,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 8.sp,
                                     letterSpacing = 0.7.sp
@@ -191,6 +200,40 @@ fun TopSportsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        // Online App Update Mirror Glass Button (glows when new update is available)
+                        Box(
+                            modifier = Modifier
+                                .size(31.dp)
+                                .mirrorGlassCard(cornerRadius = 10.dp)
+                                .then(
+                                    if (hasUpdateAvailable) {
+                                        Modifier.border(1.dp, LiveGreen, RoundedCornerShape(10.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable(onClick = onUpdateClick)
+                                .testTag("update_header_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Online App Update",
+                                tint = if (hasUpdateAvailable) LiveGreen else GoldYellow,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            if (hasUpdateAvailable) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(LiveGreen)
+                                )
+                            }
+                        }
+
                         // Telegram Community Mirror Glass Button
                         Box(
                             modifier = Modifier
@@ -203,7 +246,7 @@ fun TopSportsBar(
                             Icon(
                                 Icons.Default.Send,
                                 contentDescription = "Telegram",
-                                tint = CyanAccent,
+                                tint = activeAccent,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -220,7 +263,7 @@ fun TopSportsBar(
                             Icon(
                                 Icons.Default.Refresh,
                                 contentDescription = "Refresh",
-                                tint = CyanAccent,
+                                tint = activeAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -253,7 +296,7 @@ fun TopSportsBar(
                             colors = listOf(
                                 Color.Transparent,
                                 MirrorGlassInsetTop,
-                                CyanAccent.copy(alpha = 0.35f),
+                                activeAccent.copy(alpha = 0.45f),
                                 MirrorGlassInsetTop,
                                 Color.Transparent
                             )
@@ -1291,7 +1334,10 @@ fun MultipleStreamsModalDialog(
     val enabledStreams = remember(streams) {
         streams
             .filter { s ->
-                val cleanUrl = s.url.substringBefore("|").trim()
+                val cleanUrl = com.example.security.SecurityVault
+                    .decryptStreamPayload(s.url)
+                    .substringBefore("|")
+                    .trim()
                 s.isEnabled &&
                     cleanUrl.isNotBlank() &&
                     (cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) &&

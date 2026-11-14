@@ -50,7 +50,8 @@ class EspnFootballService(
     companion object {
         const val LOCAL_API_BASE = "https://app.local"
         const val ROUTE_SCOREBOARD_PREFIX = "/api/football/scoreboard/"
-        private const val UPSTREAM_ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+        private val UPSTREAM_ESPN_BASE: String
+            get() = com.example.security.SecurityVault.espnBaseUrl()
 
         // Matches starting within the next 3 hours (pre-match live studio broadcast window)
         // or currently within 2.5 hours after kickoff are shown in the Live broadcast tab
@@ -310,12 +311,13 @@ class EspnFootballService(
         }
     }
 
-    private val httpClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .addInterceptor(backendGatewayInterceptor)
-        .build()
+    private val httpClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor(backendGatewayInterceptor)
+    ).build()
 
     fun getDiagnostics(enabled: Boolean): ProviderSyncDiagnostics {
         val syncEpoch = lastSyncEpochMs

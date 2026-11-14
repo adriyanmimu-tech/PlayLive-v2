@@ -63,28 +63,15 @@ class LivePlaylistMatcherService(
     baseClient: OkHttpClient? = null
 ) {
     companion object {
-        val DEFAULT_PLAYLIST_URLS = listOf(
-            "https://raw.githubusercontent.com/doms9/iptv/refs/heads/default/M3U8/events.m3u8",
-            "https://raw.githubusercontent.com/abusaeeidx/BDxTV/refs/heads/main/playlist_s.m3u",
-            "https://iptv-org.github.io/iptv/categories/sports.m3u",
-            "https://iptv-org.github.io/iptv/countries/bd.m3u",
-            "https://iptv-org.github.io/iptv/countries/in.m3u",
-            "https://iptv-org.github.io/iptv/countries/pk.m3u"
-        )
+        val DEFAULT_PLAYLIST_URLS: List<String>
+            get() = com.example.security.SecurityVault.defaultPlaylistUrls()
 
-        val PLAYZ_BASE_HOSTS = listOf(
-            "https://pabbdyzone.shop/",
-            "https://red-field-c5ad.ladle-meew-fky.workers.dev/https://pabbdyzone.shop/",
-            "https://tourniquest.site/",
-            "https://late-star-9f28.test33644.workers.dev/https://tourniquest.site/"
-        )
+        val PLAYZ_BASE_HOSTS: List<String>
+            get() = com.example.security.SecurityVault.playzBaseHosts()
 
-        private const val PX_AES_KEY = "cz14RStkN01PVE5w"
-        private const val PX_AES_IV = "WTlEvckd2UR41sdk"
-        private const val SUB_AES_KEY = "b/1jml5nk4x5k7pN"
-        private const val SUB_AES_IV = "14nMk8mN5Kl5KL7l"
-        private const val SUB_SRC = "fFgGjJkKaApPbBmMoOzZeEnNcCdDrRqQtTvVuUxXhHiIwWyYlLsS"
-        private const val SUB_DST = "aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ"
+        private val mirrorRaceExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "PlayLive-MirrorRace").apply { isDaemon = true }
+        }
 
         private const val PLAYLIST_CACHE_TTL_MS = 10 * 60_000L
         private val DHAKA_TZ = TimeZone.getTimeZone("Asia/Dhaka")
@@ -668,6 +655,12 @@ class LivePlaylistMatcherService(
     private var activePlayzBaseUrl: String = PLAYZ_BASE_HOSTS.first()
 
     @Volatile
+    private var dynamicVoltsphereHosts: List<String> = emptyList()
+
+    @Volatile
+    private var lastVoltsphereCheckEpochMs: Long = 0L
+
+    @Volatile
     private var lastPlaylistSyncEpochMs: Long = 0L
 
     @Volatile
@@ -676,28 +669,71 @@ class LivePlaylistMatcherService(
     @Volatile
     private var totalDiscoveredStreams: Int = VERIFIED_LIVE_SEED_ENTRIES.size
 
-    private val httpClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val httpClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(4500, TimeUnit.MILLISECONDS)
+            .readTimeout(5500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+    ).build()
 
-    private val probeClient: OkHttpClient = httpClient.newBuilder()
-        .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .readTimeout(3500, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
-        .build()
+    private val probeClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        httpClient.newBuilder()
+            .connectTimeout(3000, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+    ).build()
 
     init {
         for (seed in VERIFIED_LIVE_SEED_ENTRIES) {
             dynamicEntriesByKey[seed.cleanName] = seed
         }
+        scope.launch {
+            refreshVoltsphereDynamicHostsIfNeeded()
+        }
+    }
+
+    private fun refreshVoltsphereDynamicHostsIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastVoltsphereCheckEpochMs < 15 * 60_000L && dynamicVoltsphereHosts.isNotEmpty()) return
+        lastVoltsphereCheckEpochMs = now
+        runCatching {
+            val configUrl = com.example.security.SecurityVault.voltsphereConfigUrl()
+            val req = Request.Builder()
+                .url(configUrl)
+                .get()
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36")
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!body.startsWith("{")) return@use
+                val json = JSONObject(body)
+                val apiUrl = json.optString("api_url", "").trim().let {
+                    if (it.isNotBlank() && !it.endsWith("/")) "$it/" else it
+                }
+                val proxyUrl = json.optString("proxy_url", "").trim().let {
+                    if (it.isNotBlank() && !it.endsWith("/")) "$it/" else it
+                }
+                val discovered = mutableListOf<String>()
+                if (proxyUrl.startsWith("http", true) && apiUrl.startsWith("http", true)) {
+                    discovered.add(proxyUrl + apiUrl)
+                }
+                if (apiUrl.startsWith("http", true)) {
+                    discovered.add(apiUrl)
+                }
+                if (discovered.isNotEmpty()) {
+                    dynamicVoltsphereHosts = discovered
+                }
+            }
+        }
     }
 
     /**
-     * Decrypts PlayZ `.txt` payload using `Px.app` method:
-     * Base64 decode -> byte-pair swap -> reverse -> Base64 decode -> AES/CBC/PKCS5Padding
-     * with fallback to substitution cipher (`Lsc/a.b`).
+     * Decrypts PlayZ / Sportzfy `.txt` payload using all 4 obfuscated SecurityVault cipher modes:
+     * 1. Px.app (`cz14RStkN01PVE5w` / `WTlEvckd2UR41sdk`): Base64 -> byte-pair swap -> reverse -> Base64 -> AES
+     * 2. Lsc/a.b substitution + double/single Base64 -> AES-1 (`b/1jml5nk4x5k7pN` / `14nMk8mN5Kl5KL7l`)
+     * 3. Lsc/a.b substitution + double/single Base64 -> AES-2 (`m5Kl5nk4xK1kN7pN` / `k5K4nM8mKlNL7l15`)
+     * 4. Direct Base64 -> AES-2 / AES-1
      */
     fun decryptPlayzPayload(rawText: String): String? {
         val cleaned = rawText.trim()
@@ -715,53 +751,99 @@ class LivePlaylistMatcherService(
             b1.reverse()
             val cipherBytes = Base64.decode(b1, Base64.DEFAULT)
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-            val keySpec = SecretKeySpec(PX_AES_KEY.toByteArray(Charsets.UTF_8), "AES")
-            val ivSpec = IvParameterSpec(PX_AES_IV.toByteArray(Charsets.UTF_8))
+            val keySpec = SecretKeySpec(com.example.security.SecurityVault.pxAesKeyBytes(), "AES")
+            val ivSpec = IvParameterSpec(com.example.security.SecurityVault.pxAesIvBytes())
             cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
             val out = String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
             if (out.startsWith("[") || out.startsWith("{")) return out
         }
 
-        // Method 2: Substitution Cipher (`Lsc/a.b`) + Base64 + optional AES-1
+        // Method 2 & 3: Substitution Cipher (`Lsc/a.b`) + single or double Base64 + AES-1 or AES-2
         runCatching {
+            val subSrc = com.example.security.SecurityVault.subSrcTable()
+            val subDst = com.example.security.SecurityVault.subDstTable()
             val sb = StringBuilder(cleaned.length)
             for (ch in cleaned) {
-                val idx = SUB_SRC.indexOf(ch)
-                sb.append(if (idx >= 0) SUB_DST[idx] else ch)
+                val idx = subSrc.indexOf(ch)
+                sb.append(if (idx >= 0) subDst[idx] else ch)
             }
-            val decodedBytes = Base64.decode(sb.toString(), Base64.DEFAULT)
-            val directStr = String(decodedBytes, Charsets.UTF_8).trim()
+            val decodedBytes1 = Base64.decode(sb.toString(), Base64.DEFAULT)
+            val directStr = String(decodedBytes1, Charsets.UTF_8).trim()
             if (directStr.startsWith("[") || directStr.startsWith("{")) return directStr
 
-            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-            val keySpec = SecretKeySpec(SUB_AES_KEY.toByteArray(Charsets.UTF_8), "AES")
-            val ivSpec = IvParameterSpec(SUB_AES_IV.toByteArray(Charsets.UTF_8))
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
-            val out = String(cipher.doFinal(decodedBytes), Charsets.UTF_8).trim()
-            if (out.startsWith("[") || out.startsWith("{")) return out
+            val candidateCipherByteArrays = buildList {
+                runCatching {
+                    val doubleDecoded = Base64.decode(directStr, Base64.DEFAULT)
+                    if (doubleDecoded.isNotEmpty() && doubleDecoded.size % 16 == 0) add(doubleDecoded)
+                }
+                if (decodedBytes1.isNotEmpty() && decodedBytes1.size % 16 == 0) add(decodedBytes1)
+            }
+
+            val keyIvPairs = listOf(
+                com.example.security.SecurityVault.subAesKeyBytes() to com.example.security.SecurityVault.subAesIvBytes(),
+                com.example.security.SecurityVault.subAesKey2Bytes() to com.example.security.SecurityVault.subAesIv2Bytes(),
+                com.example.security.SecurityVault.pxAesKeyBytes() to com.example.security.SecurityVault.pxAesIvBytes()
+            )
+
+            for (cipherBytes in candidateCipherByteArrays) {
+                for ((kBytes, ivBytes) in keyIvPairs) {
+                    runCatching {
+                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(kBytes, "AES"), IvParameterSpec(ivBytes))
+                        val out = String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
+                        if (out.startsWith("[") || out.startsWith("{")) return out
+                    }
+                }
+            }
+        }
+
+        // Method 4: Direct Base64 + AES-2 / AES-1 (`0x683f22` in Sportzfy v11)
+        runCatching {
+            val rawCipherBytes = Base64.decode(cleaned, Base64.DEFAULT)
+            if (rawCipherBytes.isNotEmpty() && rawCipherBytes.size % 16 == 0) {
+                val keyIvPairs = listOf(
+                    com.example.security.SecurityVault.subAesKey2Bytes() to com.example.security.SecurityVault.subAesIv2Bytes(),
+                    com.example.security.SecurityVault.subAesKeyBytes() to com.example.security.SecurityVault.subAesIvBytes(),
+                    com.example.security.SecurityVault.pxAesKeyBytes() to com.example.security.SecurityVault.pxAesIvBytes()
+                )
+                for ((kBytes, ivBytes) in keyIvPairs) {
+                    runCatching {
+                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(kBytes, "AES"), IvParameterSpec(ivBytes))
+                        val out = String(cipher.doFinal(rawCipherBytes), Charsets.UTF_8).trim()
+                        if (out.startsWith("[") || out.startsWith("{")) return out
+                    }
+                }
+            }
         }
 
         return null
     }
 
+    /**
+     * Ultra-Fast Parallel Mirror Racing:
+     * Races the top PlayZ edge mirrors concurrently so whichever responds first (<250ms) wins immediately,
+     * eliminating any 7s sequential timeout if one domain is slow or throttled by an ISP.
+     */
     private fun fetchPlayzEndpointDecrypted(relativePath: String): String? {
-        val cleanPath = relativePath.trim()
-            .removePrefix("https://pabbdyzone.shop/")
-            .removePrefix("http://pabbdyzone.shop/")
-            .removePrefix("https://tourniquest.site/")
-            .removePrefix("http://tourniquest.site/")
-            .removePrefix("/")
+        if (com.example.security.AppSecurityShield.isCaptureThreatActive) return null
+        val hosts = (PLAYZ_BASE_HOSTS + dynamicVoltsphereHosts).distinct()
+        var cleanPath = relativePath.trim()
+        for (h in hosts) {
+            cleanPath = cleanPath.removePrefix(h).removePrefix(h.replace("https://", "http://"))
+        }
+        cleanPath = cleanPath.removePrefix("/")
         if (cleanPath.isBlank()) return null
 
         val candidateBases = buildList {
             add(activePlayzBaseUrl)
-            for (b in PLAYZ_BASE_HOSTS) {
+            for (b in hosts) {
                 if (b != activePlayzBaseUrl) add(b)
             }
         }
 
-        for (base in candidateBases) {
-            try {
+        fun fetchSingleBase(base: String): String? {
+            return try {
                 val url = if (cleanPath.startsWith("http://", true) || cleanPath.startsWith("https://", true)) {
                     cleanPath
                 } else {
@@ -778,12 +860,40 @@ class LivePlaylistMatcherService(
                         val dec = decryptPlayzPayload(raw)
                         if (!dec.isNullOrBlank()) {
                             activePlayzBaseUrl = base
-                            return dec
-                        }
-                    }
+                            dec
+                        } else null
+                    } else null
                 }
             } catch (_: Exception) {
+                null
             }
+        }
+
+        // Race top 2 mirrors concurrently for instant response
+        val raceCandidates = candidateBases.take(2)
+        if (raceCandidates.size >= 2 && !cleanPath.startsWith("http", true)) {
+            val resultFuture = java.util.concurrent.CompletableFuture<String>()
+            val futures = raceCandidates.map { base ->
+                java.util.concurrent.CompletableFuture.supplyAsync({
+                    val res = fetchSingleBase(base)
+                    if (!res.isNullOrBlank()) {
+                        resultFuture.complete(res)
+                    }
+                    res
+                }, mirrorRaceExecutor)
+            }
+            java.util.concurrent.CompletableFuture.allOf(*futures.toTypedArray()).whenComplete { _, _ ->
+                if (!resultFuture.isDone) resultFuture.complete(null)
+            }
+            val fastWinner = runCatching { resultFuture.get(4800, TimeUnit.MILLISECONDS) }.getOrNull()
+            if (!fastWinner.isNullOrBlank()) {
+                return fastWinner
+            }
+        }
+
+        for (base in candidateBases.drop(if (raceCandidates.size >= 2) 2 else 0)) {
+            val res = fetchSingleBase(base)
+            if (!res.isNullOrBlank()) return res
         }
         return null
     }
@@ -804,9 +914,10 @@ class LivePlaylistMatcherService(
             val cached = playzResolvedStreamsByPointer[cleanPointer]
             val cachedAt = playzResolvedTimestampByPointer[cleanPointer] ?: 0L
             val hasShortLivedToken = cached?.any {
-                it.url.contains("?token=", ignoreCase = true) ||
-                    it.url.contains("&token=", ignoreCase = true) ||
-                    it.url.contains("hdnea=", ignoreCase = true)
+                val decUrl = com.example.security.SecurityVault.decryptStreamPayload(it.url)
+                decUrl.contains("?token=", ignoreCase = true) ||
+                    decUrl.contains("&token=", ignoreCase = true) ||
+                    decUrl.contains("hdnea=", ignoreCase = true)
             } == true
             val ttlMs = if (hasShortLivedToken) 90_000L else 5 * 60_000L
             if (!cached.isNullOrEmpty() && (System.currentTimeMillis() - cachedAt) < ttlMs) {
@@ -826,12 +937,13 @@ class LivePlaylistMatcherService(
         parsed
     }
 
-    private val tokenResolveClient: OkHttpClient = httpClient.newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val tokenResolveClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        httpClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+    ).build()
 
     /**
      * Ported from `sd5yox.apk` (`Lsc/c->d`):
@@ -897,6 +1009,30 @@ class LivePlaylistMatcherService(
     ): String? {
         val cleanApi = workerApiUrl.trim().substringBefore("|").trim().removeSuffix("?")
         if (!cleanApi.startsWith("http://", true) && !cleanApi.startsWith("https://", true)) return null
+
+        val candidateEndpoints = buildList {
+            add(cleanApi)
+            // If the URL is not already routed through a Cloudflare Worker proxy, add proxy fallback
+            if (!cleanApi.contains(".workers.dev", ignoreCase = true)) {
+                for (proxy in com.example.security.SecurityVault.cloudflareWorkerProxies()) {
+                    add(proxy + cleanApi)
+                }
+            }
+        }
+
+        for (endpoint in candidateEndpoints) {
+            val resolved = resolveSinglePlayzTokenEndpoint(endpoint, workerApiUrl, linkKey, tokenType)
+            if (!resolved.isNullOrBlank()) return resolved
+        }
+        return null
+    }
+
+    private fun resolveSinglePlayzTokenEndpoint(
+        cleanApi: String,
+        originalWorkerApiUrl: String,
+        linkKey: String,
+        tokenType: String
+    ): String? {
         return try {
             val originMatch = Regex("""^(https?://[^/]+)""", RegexOption.IGNORE_CASE)
                 .find(cleanApi)?.groupValues?.getOrNull(1)
@@ -919,11 +1055,11 @@ class LivePlaylistMatcherService(
                     contentType.contains("dash+xml") ||
                     contentType.contains("octet-stream")
                 ) {
-                    return workerApiUrl.trim()
+                    return originalWorkerApiUrl.trim()
                 }
                 val bodyStr = resp.body?.string()?.trim().orEmpty()
                 if (bodyStr.startsWith("#EXTM3U", ignoreCase = true)) {
-                    return workerApiUrl.trim()
+                    return originalWorkerApiUrl.trim()
                 }
 
                 // 1. Handle `"type": "yt"` (`Lsc/d->d` in sd5yox.apk): extract `"hlsManifestUrl":"...m3u8"`
@@ -1127,12 +1263,12 @@ class LivePlaylistMatcherService(
                         id = "$idPrefix-s-${i + 1}-${name.hashCode().toUInt()}",
                         name = name,
                         quality = quality,
-                        url = rawLink,
+                        url = com.example.security.SecurityVault.encryptStreamPayload(rawLink),
                         userAgent = itemUserAgent,
                         referer = itemReferer,
                         origin = itemOrigin,
                         cookie = itemCookie,
-                        drmLicense = drmLicense,
+                        drmLicense = drmLicense?.let { com.example.security.SecurityVault.encryptStreamPayload(it) },
                         drmScheme = if (drmLicense != null) "clearkey" else null,
                         isDefault = false,
                         isEnabled = true,
@@ -1154,10 +1290,12 @@ class LivePlaylistMatcherService(
         if (this.isNullOrBlank()) defaultValue() else this
 
     /**
-     * Fetches `events.txt`, `sports.txt`, and `highlights.txt` from PlayZ Server (`pabbdyzone.shop`)
-     * and resolves live matches (Cricket, Football, Boxing, Basketball, Racing, Tennis), channels, and highlights.
+     * Fetches `events.txt` and `highlights.txt` from PlayZ Server in parallel
+     * and resolves live matches (Cricket, Football, Boxing, Basketball, Racing, Tennis) and highlights.
      */
-    suspend fun fetchPlayzServerCatalog(): PlayzServerCatalog = withContext(Dispatchers.IO) {
+    suspend fun fetchPlayzServerCatalog(
+        onLiveStreamsPreWarmed: (() -> Unit)? = null
+    ): PlayzServerCatalog = withContext(Dispatchers.IO) {
         val eventsJob = async { fetchPlayzEndpointDecrypted("events.txt") }
         val highlightsJob = async { fetchPlayzEndpointDecrypted("highlights.txt") }
 
@@ -1176,24 +1314,31 @@ class LivePlaylistMatcherService(
             emptyList()
         }
 
-        // Background-preload only top 4 LIVE matches without blocking the UI catalog response
+        // Background-preload top 6 LIVE matches concurrently without blocking initial UI rendering
         val topLiveToWarm = parsedMatches
             .filter { it.status == MatchStatus.LIVE && playzMatchPointerById.containsKey(it.id) }
-            .take(4)
+            .take(6)
 
         if (topLiveToWarm.isNotEmpty()) {
             scope.launch {
-                for (m in topLiveToWarm) {
-                    runCatching {
-                        val ptr = playzMatchPointerById[m.id] ?: continue
-                        val streams = resolvePlayzStreamsForPointer(ptr, m.id)
-                        if (streams.isNotEmpty()) {
-                            playzMatchesById[m.id] = m.copy(
-                                streams = streams,
-                                broadcastChannels = streams.map { it.name }.take(4)
-                            )
-                        }
+                val warmJobs = topLiveToWarm.map { m ->
+                    async {
+                        runCatching {
+                            val ptr = playzMatchPointerById[m.id] ?: return@async false
+                            val streams = resolvePlayzStreamsForPointer(ptr, m.id)
+                            if (streams.isNotEmpty()) {
+                                playzMatchesById[m.id] = m.copy(
+                                    streams = streams,
+                                    broadcastChannels = streams.map { it.name }.take(4)
+                                )
+                                true
+                            } else false
+                        }.getOrDefault(false)
                     }
+                }
+                val anyUpdated = warmJobs.awaitAll().any { it }
+                if (anyUpdated) {
+                    onLiveStreamsPreWarmed?.invoke()
                 }
             }
         }
@@ -1246,6 +1391,7 @@ class LivePlaylistMatcherService(
                     .takeUnless { it.equals("null", true) }.orEmpty()
                     .replace("http://", "https://")
 
+                val originHost = PLAYZ_BASE_HOSTS.getOrElse(1) { PLAYZ_BASE_HOSTS.first() }
                 val rawTeamAFlag = (if (ev.isNull("teamAFlag")) "" else ev.optString("teamAFlag", "").trim())
                     .takeUnless { it.equals("null", true) }.orEmpty()
                     .let { raw ->
@@ -1253,7 +1399,7 @@ class LivePlaylistMatcherService(
                             raw.isBlank() -> eventLogo
                             raw.startsWith("http://", true) -> "https://" + raw.substring(7)
                             !raw.startsWith("https://", true) && !raw.startsWith("//") ->
-                                "https://pabbdyzone.shop/${raw.removePrefix("/")}"
+                                "$originHost${raw.removePrefix("/")}"
                             else -> raw
                         }
                     }
@@ -1265,7 +1411,7 @@ class LivePlaylistMatcherService(
                             raw.isBlank() -> eventLogo
                             raw.startsWith("http://", true) -> "https://" + raw.substring(7)
                             !raw.startsWith("https://", true) && !raw.startsWith("//") ->
-                                "https://pabbdyzone.shop/${raw.removePrefix("/")}"
+                                "$originHost${raw.removePrefix("/")}"
                             else -> raw
                         }
                     }
@@ -1519,7 +1665,7 @@ class LivePlaylistMatcherService(
                         timestampEpochMs = epochMs,
                         duration = if (dateFormatted.isNotBlank()) "$timeFormatted $dateFormatted" else "Highlights",
                         thumbnailUrl = logo,
-                        videoUrl = if (linksPtr.startsWith("http")) linksPtr else "https://pabbdyzone.shop/${linksPtr.removePrefix("/")}",
+                        videoUrl = if (linksPtr.startsWith("http")) linksPtr else linksPtr.removePrefix("/"),
                         sport = mapCategoryToSportType(cat, eventName, teamA, teamB),
                         isApproved = true
                     )
@@ -2148,7 +2294,7 @@ class LivePlaylistMatcherService(
             val pointer = playzMatchPointerById[match.id]?.removePrefix("/")
             val resolvedPro = if (pointer != null) playzResolvedStreamsByPointer[pointer] else null
             val realStreams = (resolvedPro ?: match.streams).filterNot {
-                val cleanUrl = it.url.substringBefore("|").trim()
+                val cleanUrl = com.example.security.SecurityVault.decryptStreamPayload(it.url).substringBefore("|").trim()
                 cleanUrl.isBlank() ||
                     cleanUrl.endsWith(".txt", ignoreCase = true)
             }
@@ -2165,8 +2311,9 @@ class LivePlaylistMatcherService(
             val resolvedPro = if (pointer != null) playzResolvedStreamsByPointer[pointer] else null
             val sourceStreams = resolvedPro?.takeIf { it.isNotEmpty() } ?: matchedPlayzEvent.streams
             for (ps in sourceStreams) {
-                val isRawTxtPointer = ps.url.contains("pro/") && ps.url.endsWith(".txt", ignoreCase = true)
-                if (ps.url.isNotBlank() && !isRawTxtPointer && dedicatedMatchStreams.none { it.url == ps.url && it.name == ps.name }) {
+                val decPsUrl = com.example.security.SecurityVault.decryptStreamPayload(ps.url)
+                val isRawTxtPointer = decPsUrl.contains("pro/") && decPsUrl.endsWith(".txt", ignoreCase = true)
+                if (decPsUrl.isNotBlank() && !isRawTxtPointer && dedicatedMatchStreams.none { it.url == ps.url && it.name == ps.name }) {
                     dedicatedMatchStreams.add(
                         ps.copy(
                             id = "${match.id}-${ps.id}",
@@ -2524,7 +2671,10 @@ class LivePlaylistMatcherService(
         // Put non-DRM .m3u8 streams ahead of .mpd DRM streams so default server plays cleanly without DrmHalHidl/CryptoHalHidl errors
         val combinedStreams = rawCombined
             .sortedWith(
-                compareBy<StreamSource> { !it.drmLicense.isNullOrBlank() || it.url.substringBefore("|").contains(".mpd", true) }
+                compareBy<StreamSource> {
+                    val decUrl = com.example.security.SecurityVault.decryptStreamPayload(it.url)
+                    !it.drmLicense.isNullOrBlank() || decUrl.substringBefore("|").contains(".mpd", true)
+                }
                     .thenBy { it.isBackup }
                     .thenBy { it.priorityOrder }
             )

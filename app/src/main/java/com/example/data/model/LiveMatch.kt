@@ -44,7 +44,9 @@ data class LiveMatch(
     val broadcastChannels: List<String> = emptyList(),
     val approvedHighlightUrl: String? = null,
     val isPinned: Boolean = false,
-    val pinnedAtEpochMs: Long = 0L
+    val pinnedAtEpochMs: Long = 0L,
+    val bannerImageUrl: String = "",
+    val heroBadgeText: String = ""
 ) {
     /**
      * Returns only enabled and valid stream sources sorted by primary/default first,
@@ -53,7 +55,8 @@ data class LiveMatch(
     fun publicEnabledStreams(): List<StreamSource> {
         return streams
             .filter { s ->
-                val cleanUrl = s.url.substringBefore("|").trim()
+                val rawDecrypted = com.example.security.SecurityVault.decryptStreamPayload(s.url)
+                val cleanUrl = rawDecrypted.substringBefore("|").trim()
                 s.isEnabled &&
                     cleanUrl.isNotBlank() &&
                     (cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) &&

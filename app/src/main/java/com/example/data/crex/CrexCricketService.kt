@@ -57,9 +57,12 @@ class CrexCricketService(
         const val ROUTE_FINISHED = "/api/cricket/finished"
         const val ROUTE_MATCH_DETAIL_PREFIX = "/api/cricket/matches/"
 
-        private const val UPSTREAM_LIVE_URL = "https://api.goscorer.com/api/v3/getLiveMatches"
-        private const val UPSTREAM_SCHEDULE_URL = "https://oc.crickapi.com/oc/getHomeUpcomingMatchesCE"
-        private const val UPSTREAM_SV3_URL = "https://api.goscorer.com/api/v3/getSV3?key="
+        private val UPSTREAM_LIVE_URL: String
+            get() = com.example.security.SecurityVault.crexLiveUrl()
+        private val UPSTREAM_SCHEDULE_URL: String
+            get() = com.example.security.SecurityVault.crexScheduleUrl()
+        private val UPSTREAM_SV3_URL: String
+            get() = com.example.security.SecurityVault.crexSv3Url()
 
         const val LIVE_CACHE_TTL_MS = 25_000L
         const val UPCOMING_CACHE_TTL_MS = 15 * 60_000L
@@ -334,12 +337,13 @@ class CrexCricketService(
         }
     }
 
-    private val httpClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .addInterceptor(backendGatewayInterceptor)
-        .build()
+    private val httpClient: OkHttpClient = com.example.security.AppSecurityShield.configureSecureOkHttp(
+        (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor(backendGatewayInterceptor)
+    ).build()
 
     private val defaultCricketStreams = listOf(
         StreamSource(

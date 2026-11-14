@@ -14,7 +14,10 @@ data class SportsChannel(
 ) {
     fun publicEnabledStreams(): List<StreamSource> {
         return streams
-            .filter { it.isEnabled && it.url.isNotBlank() }
+            .filter {
+                val decUrl = com.example.security.SecurityVault.decryptStreamPayload(it.url).trim()
+                it.isEnabled && decUrl.isNotBlank()
+            }
             .sortedWith(
                 compareBy<StreamSource> { it.isBackup }
                     .thenByDescending { it.isDefault }
@@ -85,20 +88,37 @@ data class UnmappedAssociationNotice(
 data class AppConfig(
     val appTitle: String = "PLAYLIVE",
     val version: String = "9.0",
+    val latestVersion: String = "9.0",
+    val updateDownloadUrl: String = "https://tmpfiles.org/dl/wEA3WtY6DXyD/playlive-apk.zip",
+    val updateReleaseNotes: String = "নতুন আল্ট্রা-ফাস্ট সার্ভার, বাফার-ফ্রি স্ট্রিমিং এবং নতুন UI আপডেট যুক্ত করা হয়েছে।",
+    val forceUpdate: Boolean = false,
+    val heroBannerVisible: Boolean = true,
+    val accentTheme: String = "CYAN_NEON",
+    val promoPopupEnabled: Boolean = false,
+    val promoPopupTitle: String = "",
+    val promoPopupMessage: String = "",
+    val promoPopupImageUrl: String = "",
+    val promoPopupStreamUrl: String = "",
     val announcement: String = "Welcome to PLAYLIVE! All Sports • Live • Anytime • Anywhere in Ultra HD.",
     val telegramLink: String = "https://t.me/sports_live_streams",
     val adminPin: String = "1234",
     val forceLowQuality: Boolean = false,
     val isHardwareAccelerationEnabled: Boolean = true,
-    val remoteFeedUrl: String = "https://api.goscorer.com/api/v3/getLiveMatches",
+    val remoteFeedUrl: String = com.example.security.SecurityVault.crexLiveUrl(),
     val autoSyncOnLaunch: Boolean = true,
     val footballSyncEnabled: Boolean = true,
     val cricketSyncEnabled: Boolean = true,
-    val autoRefreshIntervalSec: Int = 30,
+    val autoRefreshIntervalSec: Int = 20,
     val enabledFootballLeagues: Set<String> = DEFAULT_ENABLED_FOOTBALL_LEAGUES,
-    val customM3uBlock: String = ""
+    val customM3uBlock: String = "",
+    val activeClientLicenseKey: String = DEFAULT_CLIENT_API_KEY,
+    val clientLicenseSuspended: Boolean = false,
+    val clientLicenseMessage: String = ""
 ) {
     companion object {
+        const val INSTALLED_APP_VERSION = "9.0"
+        // Empty = Master Owner APK (never expires). Set a buyer's "plv_live_..." key here when building a Client APK!
+        const val DEFAULT_CLIENT_API_KEY = ""
         val DEFAULT_ENABLED_FOOTBALL_LEAGUES: Set<String> = setOf(
             // Required International & Major Tournaments
             "uefa.champions",

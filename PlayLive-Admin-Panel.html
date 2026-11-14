@@ -1,0 +1,3434 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PLAYLIVE — Admin Panel & Live Control</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.2.0/crypto-js.min.js"></script>
+  <style>
+    :root {
+      --bg: #000000;
+      --surface: rgba(255, 255, 255, 0.035);
+      --surface-alt: rgba(255, 255, 255, 0.07);
+      --border: rgba(255, 255, 255, 0.14);
+      --neon: #00e5ff;
+      --blue: #00e5ff;
+      --blue-glow: #7c4dff;
+      --cyan: #00e5ff;
+      --red: #ff2e54;
+      --gold: #ffb800;
+      --green: #00f59b;
+      --text: #f8fafc;
+      --muted: #b8c7e0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      background-color: #000000;
+      background-image:
+        radial-gradient(circle at 15% 12%, rgba(0, 229, 255, 0.07), transparent 45%),
+        radial-gradient(circle at 88% 45%, rgba(124, 77, 255, 0.06), transparent 45%);
+      background-attachment: fixed;
+      color: var(--text);
+      min-height: 100vh;
+      padding-bottom: 100px;
+    }
+    .app-shell {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 0 12px;
+    }
+
+    /* Top App Bar — Sheer Transparent Glass over Pitch-Black */
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.035);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      padding: 8px 8px 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0px rgba(255, 255, 255, 0.2);
+    }
+    .top-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .top-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      color: #fff;
+    }
+    .admin-pill {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: var(--blue);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 7px;
+      letter-spacing: 0.7px;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .icon-btn {
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      color: #fff;
+      width: 34px;
+      height: 34px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .icon-btn:hover { border-color: var(--blue); color: var(--blue); }
+    .auth-btn {
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      color: var(--blue);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      padding: 6px 12px;
+      border-radius: 12px;
+      font-size: 11.5px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .auth-btn.connected {
+      border-color: var(--green);
+      color: #00f59b;
+    }
+
+    /* Search Drawer */
+    .search-bar-wrap {
+      display: none;
+      padding: 6px 4px;
+    }
+    .search-bar-wrap.open { display: block; }
+    .search-input {
+      width: 100%;
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      color: #fff;
+      padding: 9px 14px;
+      border-radius: 24px;
+      font-size: 13px;
+      outline: none;
+    }
+
+    /* Cloud & Server Status Strip */
+    .status-strip {
+      margin: 6px 4px 4px;
+      padding: 6px 14px;
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 24px;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .status-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      margin-right: 6px;
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    /* Frosted Glass Capsule Sport Filter Dock */
+    .sport-circles-row {
+      display: flex;
+      gap: 7px;
+      overflow-x: auto;
+      padding: 8px 4px 7px;
+      scrollbar-width: none;
+    }
+    .sport-circles-row::-webkit-scrollbar { display: none; }
+    .sport-capsule-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      transition: all 0.18s ease;
+    }
+    .sport-capsule-item:hover {
+      border-color: rgba(255, 255, 255, 0.45);
+      transform: translateY(-1px);
+    }
+    .sport-capsule-item.active {
+      background: linear-gradient(90deg, #00E5FF, #7C4DFF);
+      border: 1px solid #00E5FF;
+      box-shadow: 0 0 14px rgba(0, 229, 255, 0.30);
+    }
+    .sport-capsule-emoji {
+      font-size: 13px;
+    }
+    .sport-capsule-label {
+      font-size: 11.5px;
+      color: #F8FAFC;
+      font-weight: 700;
+    }
+    .sport-capsule-item.active .sport-capsule-label {
+      font-weight: 800;
+      color: #000000;
+    }
+    .sport-badge {
+      background: var(--red);
+      color: #ffffff;
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 99px;
+    }
+    .sport-capsule-item.active .sport-badge {
+      background: rgba(0, 0, 0, 0.22);
+      color: #000000;
+    }
+
+    /* Status Filter Pills Row (All, Live, Upcoming, Finished) */
+    .status-pills-row {
+      display: flex;
+      gap: 7px;
+      overflow-x: auto;
+      padding: 2px 4px 10px;
+      scrollbar-width: none;
+    }
+    .status-pill {
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      color: rgba(255, 255, 255, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      padding: 6px 14px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.16s;
+    }
+    .status-pill.active {
+      border-color: var(--neon);
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--neon);
+      font-weight: 800;
+    }
+
+    /* Admin Action Bar inside each tab */
+    .admin-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 2px 4px 10px;
+    }
+    .btn-add {
+      background: linear-gradient(135deg, #00E5FF, #7C4DFF);
+      color: #04120B;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      box-shadow: 0 4px 14px rgba(0, 229, 255, 0.25);
+    }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.05);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      color: #fff;
+      border: 1px solid var(--border);
+      box-shadow: inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      padding: 7px 12px;
+      border-radius: 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-danger {
+      background: rgba(255, 46, 84, 0.16);
+      color: #ff6b81;
+      border: 1px solid rgba(255, 46, 84, 0.45);
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-size: 10.5px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .btn-edit {
+      background: rgba(0, 229, 255, 0.14);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 229, 255, 0.45);
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-size: 10.5px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    /* Mirror Glassmorphism Match Cards */
+    .cards-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 0 2px;
+    }
+    .match-card {
+      /* হোয়াইট ওভারলে (স্বচ্ছতা) */
+      background: rgba(255, 255, 255, 0.05);
+      /* ব্যাকড্রপ ব্লার (ঘষা কাঁচের লুক) */
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      /* শাইন বর্ডার (কাঁচের ধার) */
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      /* রাউন্ডেড কর্নার ও থ্রিডি শ্যাডো */
+      border-radius: 24px;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.5),
+                  inset 0 1px 0px rgba(255, 255, 255, 0.2);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.18s, box-shadow 0.18s;
+    }
+    .match-card.live-glow {
+      border-color: rgba(255, 46, 84, 0.45);
+    }
+    .match-card:hover {
+      border-color: rgba(0, 229, 255, 0.45);
+      transform: translateY(-1px);
+      box-shadow: 0 18px 38px rgba(0, 0, 0, 0.6),
+                  inset 0 1px 0px rgba(255, 255, 255, 0.28);
+    }
+    .card-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      background: rgba(255, 255, 255, 0.06);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .card-league-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .card-league-logo {
+      width: 16px;
+      height: 16px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .card-league-title {
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      color: rgba(255, 255, 255, 0.92);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-datetime {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      font-size: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 2px 8px;
+      border-radius: 7px;
+    }
+    .card-time-blue {
+      color: var(--gold);
+      font-weight: 800;
+    }
+    .card-date-white {
+      color: rgba(255, 255, 255, 0.78);
+      font-weight: 600;
+    }
+    .card-teams-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px 8px;
+    }
+    .team-side {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 5px;
+      flex: 1;
+      min-width: 0;
+    }
+    .team-shield-box {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: radial-gradient(circle, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.05) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
+    }
+    .team-logo {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+      border-radius: 8px;
+    }
+    .team-name {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: #FFFFFF;
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.2;
+    }
+    .center-status {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 72px;
+      gap: 3px;
+    }
+    .vs-pill-gold {
+      padding: 2px 9px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 184, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 900;
+      color: var(--gold);
+    }
+    .live-badge-center {
+      background: rgba(255, 46, 84, 0.22);
+      border: 1px solid var(--red);
+      color: #fff;
+      font-size: 9px;
+      font-weight: 900;
+      letter-spacing: 0.5px;
+      padding: 2px 9px;
+      border-radius: 99px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .live-dot {
+      width: 5px;
+      height: 5px;
+      background: var(--red);
+      border-radius: 50%;
+      display: inline-block;
+      box-shadow: 0 0 6px var(--red);
+    }
+    .card-action-bar {
+      padding: 6px 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .watch-pill-btn {
+      background: linear-gradient(90deg, var(--neon), var(--cyan));
+      color: #000000;
+      font-size: 9.5px;
+      font-weight: 900;
+      letter-spacing: 0.3px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .watch-pill-btn.gold {
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      color: var(--neon);
+    }
+
+    /* Categories & Channels Grid */
+    .grid-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 9px;
+    }
+    .channel-card {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      border-radius: 14px;
+      padding: 11px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .channel-card:hover { border-color: rgba(255, 255, 255, 0.5); }
+
+    /* Editor Card / Form */
+    .editor-panel {
+      display: none;
+      background: #0F1623;
+      border: 1.5px solid var(--neon);
+      border-radius: 20px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .editor-panel.open { display: block; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .form-group label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .form-group input, .form-group select, .form-group textarea {
+      width: 100%;
+      background: #070A10;
+      border: 1px solid var(--border);
+      color: #fff;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13.5px;
+    }
+
+    /* Slide-Up Glass Bottom Sheet Modal ("STREAM LAUNCHPAD") */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(4, 7, 13, 0.82);
+      backdrop-filter: blur(7px);
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+    }
+    .modal-backdrop.open { display: flex; }
+    .streams-modal {
+      width: 100%;
+      max-width: 540px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(12, 16, 24, 0.88));
+      backdrop-filter: blur(26px);
+      -webkit-backdrop-filter: blur(26px);
+      border-top: 1.5px solid rgba(255, 255, 255, 0.42);
+      border-left: 1px solid rgba(255, 255, 255, 0.22);
+      border-right: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 26px 26px 0 0;
+      padding: 16px 18px 24px;
+      text-align: center;
+      box-shadow: 0 -16px 50px rgba(0, 0, 0, 0.90);
+      max-height: 88vh;
+      overflow-y: auto;
+      animation: slideUpSheet 0.22s ease-out;
+    }
+    @keyframes slideUpSheet {
+      from { transform: translateY(100%); opacity: 0.5; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-drag-handle {
+      width: 48px;
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.28);
+      margin: 0 auto 14px;
+    }
+    .modal-signal-circle {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background: rgba(0, 245, 155, 0.14);
+      border: 1.2px solid var(--neon);
+      margin: 0 auto 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--neon);
+      font-size: 22px;
+    }
+    .modal-heading {
+      font-size: 16px;
+      font-weight: 900;
+      letter-spacing: 0.6px;
+      color: #F4F8FF;
+      margin-bottom: 4px;
+    }
+    .modal-sub {
+      font-size: 12px;
+      color: #8E9BAE;
+      margin-bottom: 14px;
+    }
+    .stream-row-btn {
+      width: 100%;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.05));
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.30);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      color: #fff;
+      transition: all 0.15s;
+    }
+    .stream-row-btn:hover {
+      border-color: var(--neon);
+      background: rgba(255, 255, 255, 0.18);
+    }
+    .stream-row-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 14px;
+      font-weight: 800;
+    }
+    .fhd-badge {
+      background: rgba(0, 245, 155, 0.16);
+      border: 1px solid var(--neon);
+      color: var(--neon);
+      font-size: 10.5px;
+      font-weight: 900;
+      padding: 3px 10px;
+      border-radius: 99px;
+    }
+    .cancel-modal-btn {
+      width: 100%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      border-radius: 14px;
+      padding: 11px;
+      margin-top: 6px;
+      color: #B4C0D3;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      cursor: pointer;
+    }
+    .video-preview-box {
+      display: none;
+      margin: 12px 0;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .video-preview-box.open { display: block; }
+    .video-preview-box video {
+      width: 100%;
+      max-height: 220px;
+      background: #000;
+    }
+
+    /* Floating Frosted Glass Pill Navigation Bar */
+    .bottom-nav-wrap {
+      position: fixed;
+      bottom: 10px;
+      left: 0;
+      right: 0;
+      z-index: 100;
+      display: flex;
+      justify-content: center;
+      padding: 0 12px;
+      pointer-events: none;
+    }
+    .bottom-nav {
+      pointer-events: auto;
+      width: 100%;
+      max-width: 600px;
+      height: 62px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 22px;
+      padding: 4px 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-evenly;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    }
+    .nav-tab {
+      flex: 1;
+      height: 52px;
+      border-radius: 17px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #8E9BAE;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+      transition: all 0.16s;
+    }
+    .nav-tab svg {
+      width: 22px;
+      height: 22px;
+      fill: currentColor;
+    }
+    .nav-tab span {
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .nav-tab.active {
+      background: rgba(0, 245, 155, 0.14);
+      border-color: rgba(0, 245, 155, 0.45);
+      color: var(--neon);
+    }
+    .nav-tab.active span {
+      font-weight: 800;
+      color: #F4F8FF;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="top-bar">
+      <div class="top-title-wrap">
+        <span class="top-title" id="screenTitle">Live Events</span>
+        <span class="admin-pill">ADMIN PANEL</span>
+      </div>
+      <div class="top-actions">
+        <button class="auth-btn" id="loginBtn" title="Sign in with Google for Cloud Sync">Sign in (Admin)</button>
+        <!-- Star (Favourites) -->
+        <button class="icon-btn" onclick="filterFavouritesOnly()" title="Favourites">
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
+        </button>
+        <!-- Refresh -->
+        <button class="icon-btn" onclick="syncPlayzLiveFeed()" title="Refresh Live Server">
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        </button>
+        <!-- Search -->
+        <button class="icon-btn" onclick="toggleSearch()" title="Search">
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- SEARCH BAR -->
+    <div class="search-bar-wrap" id="searchWrap">
+      <input class="search-input" id="searchInput" placeholder="Search matches, teams, tournaments, highlights, channels..." oninput="renderActiveScreen()" />
+    </div>
+
+    <!-- STATUS STRIP -->
+    <div class="status-strip">
+      <div><span class="status-dot"></span><span id="statusBar">Syncing live events & highlights from PlayZ Server + Firebase Cloud...</span></div>
+      <div id="countsSummary" style="color:#38bdf8;font-weight:700;">Loading...</div>
+    </div>
+
+    <!-- SPORT CIRCLES FILTER ROW (Shown on Live Events & Highlights) -->
+    <div class="sport-circles-row" id="sportFilterRow"></div>
+
+    <!-- STATUS PILLS ROW (Shown on Live Events) -->
+    <div class="status-pills-row" id="statusFilterRow"></div>
+
+    <!-- ================= TAB 1: LIVE EVENTS, HERO BANNERS, BACKUP SOURCES & PRO CONTROLS ================= -->
+    <section id="view-live">
+      <div class="admin-toolbar" style="flex-direction:column;align-items:stretch;gap:10px;">
+        <span style="font-size:13px;color:var(--muted);"><b>Pro Admin Launchpad:</b> Manage Live Matches, Hero Cover Slider Banners, Unlimited Stream Servers, Backup Premium Sources (Test & 1-Click Add), M3U Bulk Import, and Live App Theme:</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-add" onclick="openHeroBannerCreator()" style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#000;">★ + Add Hero Cover Banner</button>
+          <button class="btn-add" onclick="openNewMatchEditor()">+ Add / Override Match (+ Unlimited Servers)</button>
+          <button class="btn-add" onclick="toggleEditor('apiLicensePanel')" style="background:linear-gradient(135deg,#10b981,#059669);color:#000;font-weight:800;">🔑 API & License Manager (Sell API)</button>
+          <button class="btn-add" onclick="toggleEditor('backupVaultPanel')" style="background:linear-gradient(135deg,#38bdf8,#0284c7);color:#fff;">📡 Backup Sources Vault (FanCode / SonyLiv / Willow)</button>
+          <button class="btn-add" onclick="toggleEditor('m3uBulkPanel')" style="background:linear-gradient(135deg,#a855f7,#7e22ce);color:#fff;">📥 1-Click M3U Bulk Importer</button>
+          <button class="btn-add" onclick="switchScreen('settings')" style="background:linear-gradient(135deg,#ec4899,#be185d);color:#fff;">🎨 Live Color Theme & Promo Popup</button>
+        </div>
+      </div>
+
+      <!-- ================= COMMERCIAL API & CLIENT LICENSE MANAGER PANEL ================= -->
+      <div class="editor-panel" id="apiLicensePanel" style="border-color:#10b981;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="font-size:16.5px;color:#10b981;">🔑 Commercial API & Buyer License Manager (Sell API Without Giving Source Code)</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" style="border-color:#10b981;color:#10b981;" onclick="window.copyCloudflareWorkerScript()">📋 Copy Worker Code (1-Click)</button>
+            <button type="button" class="btn-secondary" style="border-color:#38bdf8;color:#38bdf8;" onclick="window.downloadCloudflareWorkerScript()">☁️ Download Worker (.js)</button>
+            <button type="button" class="btn-secondary" onclick="toggleEditor('apiLicensePanel')">Close</button>
+          </div>
+        </div>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">
+          Create unique <b>API Keys (<code>plv_live_...</code>)</b> for your buyers. Buyers get 100% of your Live Matches, Multiple Stream Servers, Highlights, Channels & Scores via API or Client APK — while your main source code & decryption keys stay 100% private in your hands. Use the <b>1-Click Kill Switch (Suspend / Activate)</b> anytime if a buyer doesn't pay their monthly renewal!
+        </p>
+
+        <div class="form-grid" style="background:rgba(16,185,129,0.06);padding:12px;border-radius:14px;border:1px solid rgba(16,185,129,0.25);">
+          <div class="form-group">
+            <label>Buyer / Client Name</label>
+            <input id="api_client_name" placeholder="e.g. ATV Sports / Rahim TV" oninput="if(!document.getElementById('api_client_username').dataset.edited){document.getElementById('api_client_username').value=this.value.trim().replace(/[^a-zA-Z0-9_-]/g,'').toUpperCase();}" />
+          </div>
+          <div class="form-group">
+            <label>API Username (e.g. ATV for ?username=ATV)</label>
+            <input id="api_client_username" placeholder="e.g. ATV" oninput="this.dataset.edited='1';" />
+          </div>
+          <div class="form-group">
+            <label>Buyer App Header Title (Optional Custom Brand)</label>
+            <input id="api_client_title" placeholder="e.g. ATV LIVE (Blank = PLAYLIVE)" />
+          </div>
+          <div class="form-group">
+            <label>Allowed App Package / Domain Lock</label>
+            <input id="api_client_pkg" value="*" placeholder="* (Any) or com.atv.sportstv" />
+          </div>
+          <div class="form-group">
+            <label>Subscription Plan / Validity</label>
+            <select id="api_client_plan">
+              <option value="7">7 Days (Demo / Trial)</option>
+              <option value="30" selected>30 Days (1 Month Subscription)</option>
+              <option value="90">90 Days (3 Months Pack)</option>
+              <option value="365">365 Days (1 Year VIP)</option>
+              <option value="36500">Lifetime Access</option>
+            </select>
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Your Cloudflare Worker API Gateway URL (Included when copying ?username= API URL)</label>
+            <input id="api_gateway_base" value="https://ac9playlive-api.alaminmezo36.workers.dev" placeholder="https://ac9playlive-api.alaminmezo36.workers.dev" />
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button type="button" class="btn-add" style="background:linear-gradient(135deg,#10b981,#059669);color:#000;font-weight:800;" onclick="window.createApiClientLicense()">⚡ Generate & Activate Buyer API Key</button>
+        </div>
+
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);">
+          <div style="font-size:13.5px;font-weight:800;color:#e2e8f0;margin-bottom:10px;">📋 Active & Suspended Buyer Licenses (<span id="apiClientCount">0</span>)</div>
+          <div id="apiClientsContainer" class="cards-list"></div>
+        </div>
+      </div>
+
+      <!-- Add/Edit Match & Hero Banner Panel -->
+      <div class="editor-panel" id="matchEditor">
+        <h3 style="font-size:16px;margin-bottom:4px;" id="matchEditorHeading">Add or Override Live Match, Hero Cover Banner & Unlimited Streams</h3>
+        <p style="font-size:12px;color:var(--muted);">Test any stream with the built-in video player before publishing. Add unlimited servers with custom Referer / User-Agent / ClearKey DRM.</p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Match / Banner ID (Unique)</label>
+            <input id="m_id" placeholder="e.g. pz-custom-1" />
+          </div>
+          <div class="form-group">
+            <label>Sport Category</label>
+            <select id="m_sport">
+              <option value="CRICKET">Cricket</option>
+              <option value="FOOTBALL">Football</option>
+              <option value="TENNIS">Tennis</option>
+              <option value="BOXING">Boxing</option>
+              <option value="BASKETBALL">Basketball</option>
+              <option value="RACING">Motorsport</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Tournament Header</label>
+            <input id="m_tournament" placeholder="e.g. CRICKET | ICC CHAMPIONS TROPHY" />
+          </div>
+          <div class="form-group">
+            <label>Match Status</label>
+            <select id="m_status">
+              <option value="LIVE">Live</option>
+              <option value="UPCOMING">Upcoming</option>
+              <option value="FINISHED">Finished</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Team 1 Name</label>
+            <input id="m_t1name" placeholder="e.g. Bangladesh" />
+          </div>
+          <div class="form-group">
+            <label>Team 1 Logo URL</label>
+            <input id="m_t1flag" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Team 2 Name</label>
+            <input id="m_t2name" placeholder="e.g. India" />
+          </div>
+          <div class="form-group">
+            <label>Team 2 Logo URL</label>
+            <input id="m_t2flag" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Match Time / Date (e.g. 07:30 PM | 10/11/2026)</label>
+            <input id="m_time" placeholder="07:30 PM | 10/11/2026" />
+          </div>
+          <div class="form-group">
+            <label>Pin to Top & Hero Cover Slider?</label>
+            <select id="m_pinned">
+              <option value="false">Normal Match Position</option>
+              <option value="true">★ Pin to Top & Hero Cover Slider</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Hero Cover Banner Poster Image URL (Optional HD Backdrop)</label>
+            <input id="m_banner_img" placeholder="https://.../poster.jpg (Shown in Top Auto-Sliding Hero Banner)" />
+          </div>
+          <div class="form-group">
+            <label>Hero Cover Badge Text (Optional)</label>
+            <input id="m_hero_badge" placeholder="LIVE COVER / MEGA FINAL / EXCLUSIVE HD" value="LIVE COVER" />
+          </div>
+        </div>
+
+        <!-- UNLIMITED STREAM SERVERS SECTION -->
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <div>
+              <strong style="font-size:14px;color:#38bdf8;">Unlimited Stream Servers (+ Custom Headers & Live Stream Tester)</strong>
+              <div style="font-size:11.5px;color:var(--muted);">Click <b>▶ Test & Check</b> to play video & check health before publishing, or click <b>+ Add More Stream Server</b> for unlimited links.</div>
+            </div>
+            <button type="button" class="btn-secondary" style="border-color:#00f59b;color:#00f59b;font-weight:700;" onclick="window.addStreamServerRow()">+ Add More Stream Server</button>
+          </div>
+          <div id="dynamicStreamsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+
+        <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn-add" onclick="window.saveMatch()">Publish Match / Banner & All Servers to App</button>
+          <button class="btn-secondary" onclick="toggleEditor('matchEditor')">Close</button>
+        </div>
+      </div>
+
+      <!-- BACKUP PREMIUM SOURCES VAULT (OPEN BY DEFAULT RIGHT ON MAIN SCREEN) -->
+      <div class="editor-panel open" id="backupVaultPanel" style="border-color:rgba(56,189,248,0.55);margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+          <h3 style="font-size:16px;color:#38bdf8;">📡 Backup Premium Live Sources Vault (Test First & 1-Click Add)</h3>
+          <button class="btn-secondary" style="padding:4px 10px;font-size:11px;" onclick="toggleEditor('backupVaultPanel')">Hide / Show</button>
+        </div>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">These backup sources stay here as backup (not auto-added to the app). Tap any button below to load live events, tap <b>▶ Test Stream</b> to watch/check quality, and tap <b>＋ Add to App</b> or <b>★ Hero Banner</b> whenever you want!</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <button class="btn-add" onclick="window.loadBackupSource('fancode')">🔥 FanCode Live HD (1080p JSON)</button>
+          <button class="btn-add" style="background:linear-gradient(135deg,#38bdf8,#0284c7);color:#fff;" onclick="window.loadBackupSource('sonyliv')">📺 SonyLiv / Sony Ten HD (JSON)</button>
+          <button class="btn-add" style="background:linear-gradient(135deg,#a855f7,#7e22ce);color:#fff;" onclick="window.loadBackupSource('willow')">🏏 Willow Cricket HD (M3U)</button>
+          <button class="btn-add" style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#000;" onclick="window.loadBackupSource('iptv_sports')">🌍 Global 24/7 Sports TV (M3U)</button>
+        </div>
+        <div id="backupSourceStatus" style="font-size:12px;color:#00f59b;margin-bottom:8px;font-weight:700;">Tap any Backup Source button above to preview & test live streams...</div>
+        <div id="backupSourcesContainer" class="cards-list"></div>
+      </div>
+
+      <!-- 1-CLICK M3U PLAYLIST BULK IMPORTER (RIGHT ON MAIN SCREEN) -->
+      <div class="editor-panel" id="m3uBulkPanel" style="border-color:rgba(0,245,155,0.45);margin-bottom:14px;">
+        <h3 style="font-size:16px;margin-bottom:4px;color:#00f59b;">📥 1-Click M3U Playlist Bulk Importer (With Stream Tester)</h3>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">Paste any <code>.m3u</code> / <code>.m3u8</code> playlist URL or raw <code>#EXTM3U</code> text below. Scan channels, test with <b>▶ Test</b>, and publish all selected channels in 1 click!</p>
+        <div class="form-grid">
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>M3U Playlist URL or Raw #EXTM3U Content</label>
+            <textarea id="bulk_m3u_input" rows="3" placeholder="Paste https://.../playlist.m3u OR raw #EXTM3U lines here..."></textarea>
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn-add" onclick="window.scanBulkM3uPlaylist()">🔍 Scan & Preview M3U Channels</button>
+          <button class="btn-secondary" onclick="window.toggleSelectAllM3u(true)">Select All</button>
+          <button class="btn-secondary" onclick="window.toggleSelectAllM3u(false)">Deselect All</button>
+          <button class="btn-add" style="background:linear-gradient(135deg,#38bdf8,#0284c7);color:#fff;" onclick="window.publishSelectedM3uChannels()">＋ Publish Selected to App (1-Click)</button>
+        </div>
+        <div id="bulkM3uPreviewContainer" style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px;"></div>
+      </div>
+
+      <div class="cards-list" id="liveMatchesContainer"></div>
+    </section>
+
+    <!-- ================= TAB 2: CATEGORIES ================= -->
+    <section id="view-categories" style="display:none;">
+      <div class="admin-toolbar">
+        <span style="font-size:13px;color:var(--muted);">App Categories Overview — Click any category to open its channels & matches, or use the Backup Sources Vault & M3U Importer on the Live Events screen.</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-add" onclick="switchScreen('live'); document.getElementById('backupVaultPanel').classList.add('open');">📡 Open Backup Sources Vault</button>
+          <button class="btn-add" style="background:linear-gradient(135deg,#a855f7,#7e22ce);color:#fff;" onclick="switchScreen('live'); document.getElementById('m3uBulkPanel').classList.add('open');">📥 Open 1-Click M3U Importer</button>
+        </div>
+      </div>
+      <div class="grid-cards" id="categoriesContainer" style="margin-bottom:20px;"></div>
+    </section>
+
+    <!-- ================= TAB 3: SPORTS CHANNELS ================= -->
+    <section id="view-sports" style="display:none;">
+      <div class="admin-toolbar">
+        <span style="font-size:13px;color:var(--muted);">Manage 24/7 Live Sports TV Channels across all categories.</span>
+        <button class="btn-add" onclick="toggleEditor('channelEditor')">+ Add Channel</button>
+      </div>
+
+      <div class="editor-panel" id="channelEditor">
+        <h3 style="font-size:16px;margin-bottom:4px;">Add / Update Sports TV Channel (+ Custom Headers & Tester)</h3>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Channel ID</label>
+            <input id="c_id" placeholder="e.g. ch-tsports-hd" />
+          </div>
+          <div class="form-group">
+            <label>Channel Name</label>
+            <input id="c_name" placeholder="e.g. T Sports HD" />
+          </div>
+          <div class="form-group">
+            <label>Category</label>
+            <input id="c_cat" placeholder="Cricket / Football / Sports" value="Cricket" />
+          </div>
+          <div class="form-group">
+            <label>Logo URL</label>
+            <input id="c_logo" placeholder="https://..." />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Stream URL (.m3u8 / .mpd)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="c_url" placeholder="https://.../index.m3u8" style="flex:1;" />
+              <button type="button" class="btn-secondary" style="border-color:#00f59b;color:#00f59b;white-space:nowrap;" onclick="window.testStreamFromInput('c_url', 'c_name')">▶ Test Stream</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Custom Referer (Optional)</label>
+            <input id="c_referer" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Custom User-Agent (Optional)</label>
+            <input id="c_ua" placeholder="Mozilla/5.0..." />
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:10px;">
+          <button class="btn-add" onclick="window.saveChannel()">Publish Channel</button>
+          <button class="btn-secondary" onclick="toggleEditor('channelEditor')">Close</button>
+        </div>
+      </div>
+
+      <div class="grid-cards" id="channelsContainer"></div>
+    </section>
+
+    <!-- ================= TAB 4: HIGHLIGHTS ================= -->
+    <section id="view-highlights" style="display:none;">
+      <div class="admin-toolbar">
+        <span style="font-size:13px;color:var(--muted);">Match Highlights (All 95 Football & Cricket Highlights + Custom Cloud Highlights).</span>
+        <button class="btn-add" onclick="toggleEditor('highlightEditor')">+ Add Highlight</button>
+      </div>
+
+      <div class="editor-panel" id="highlightEditor">
+        <h3 style="font-size:16px;margin-bottom:4px;">Add / Update Match Highlight Card</h3>
+        <p style="font-size:12px;color:var(--muted);">Appears in the Android App's <b>Highlights</b> tab in the exact same card layout.</p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Highlight ID</label>
+            <input id="hl_id" placeholder="e.g. hl-custom-1" />
+          </div>
+          <div class="form-group">
+            <label>Sport</label>
+            <select id="hl_sport">
+              <option value="FOOTBALL">Football</option>
+              <option value="CRICKET">Cricket</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Tournament Name</label>
+            <input id="hl_tournament" placeholder="e.g. UEFA Europa League" />
+          </div>
+          <div class="form-group">
+            <label>Tournament Logo URL</label>
+            <input id="hl_event_logo" placeholder="https://api.sofascore.com/api/v1/unique-tournament/465/image/dark" />
+          </div>
+          <div class="form-group">
+            <label>Team 1 Name</label>
+            <input id="hl_t1name" placeholder="e.g. Bayer 04 Leverkusen" />
+          </div>
+          <div class="form-group">
+            <label>Team 1 Crest / Flag URL</label>
+            <input id="hl_t1logo" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Team 2 Name</label>
+            <input id="hl_t2name" placeholder="e.g. Olympique de Marseille" />
+          </div>
+          <div class="form-group">
+            <label>Team 2 Crest / Flag URL</label>
+            <input id="hl_t2logo" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Time (e.g. 02:00 AM)</label>
+            <input id="hl_time" placeholder="02:00 AM" />
+          </div>
+          <div class="form-group">
+            <label>Date (e.g. 06/11/2026)</label>
+            <input id="hl_date" placeholder="06/11/2026" />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Highlight Video Stream URL (.m3u8 or .mp4)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="hl_url" placeholder="https://.../master.m3u8" style="flex:1;" />
+              <button type="button" class="btn-secondary" style="border-color:#00f59b;color:#00f59b;white-space:nowrap;" onclick="window.testStreamFromInput('hl_url', 'hl_tournament')">▶ Test Video</button>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:10px;">
+          <button class="btn-add" onclick="window.saveHighlight()">Publish Highlight to App</button>
+          <button class="btn-secondary" onclick="toggleEditor('highlightEditor')">Close</button>
+        </div>
+      </div>
+
+      <div class="cards-list" id="highlightsContainer"></div>
+    </section>
+
+    <!-- ================= TAB 5: SETTINGS, LIVE COLOR THEME, PROMO POPUP & ONLINE UPDATE ================= -->
+    <section id="view-settings" style="display:none;">
+      <div class="editor-panel open" style="border-color:var(--border);">
+        <h3 style="font-size:17px;margin-bottom:6px;">App Broadcast, Live Color Theme, Promo Match Popup & Online In-App Update</h3>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">Control app header title, Live Color Theme (Cyan Neon, Gold VIP, Cricket Green, Football Red), Hero banner visibility, Promotional Match Poster Popup, and 1-click In-App APK Updates in real time.</p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>App Header Title (Live UI Sync)</label>
+            <input id="s_title" value="PLAYLIVE" />
+          </div>
+          <div class="form-group">
+            <label>App Live Color Theme (Instant UI Sync)</label>
+            <select id="s_accent_theme">
+              <option value="CYAN_NEON" selected>💎 Cyan Neon (Default Mirror Glass)</option>
+              <option value="GOLD_VIP">👑 Gold VIP Edition</option>
+              <option value="CRICKET_GREEN">🏏 Cricket Emerald Green</option>
+              <option value="FOOTBALL_RED">⚽ Football Crimson Red</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Hero Cover Carousel Banner (Live UI Sync)</label>
+            <select id="s_hero_visible">
+              <option value="true" selected>Show Hero Cover Banner (Auto-Slide)</option>
+              <option value="false">Hide Hero Cover Banner</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Telegram Community Link</label>
+            <input id="s_tg" value="https://t.me/sports_live_streams" />
+          </div>
+          <div class="form-group">
+            <label>Live Auto-Refresh Interval</label>
+            <select id="p_refresh_sec">
+              <option value="15">15 Seconds</option>
+              <option value="30" selected>30 Seconds</option>
+              <option value="60">60 Seconds</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Admin PIN Code</label>
+            <input id="s_pin" value="1234" />
+          </div>
+
+          <!-- PROMOTIONAL MATCH POPUP POSTER SECTION -->
+          <div class="form-group" style="grid-column: 1 / -1;margin-top:6px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
+            <label style="color:#f59e0b;font-weight:700;">🎯 Promotional Match Popup Poster (Shown When Users Open App)</label>
+          </div>
+          <div class="form-group">
+            <label>Promotional Popup Status</label>
+            <select id="s_promo_enabled">
+              <option value="false" selected>Disabled (Off)</option>
+              <option value="true">Enabled (Show Match Poster Popup on App Launch)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Popup Match Title</label>
+            <input id="s_promo_title" placeholder="e.g. 🔥 INDIA vs AUSTRALIA • LIVE NOW!" />
+          </div>
+          <div class="form-group">
+            <label>Popup Poster Image URL</label>
+            <input id="s_promo_img" placeholder="https://.../match-poster.jpg" />
+          </div>
+          <div class="form-group">
+            <label>Popup Subtitle / Message</label>
+            <input id="s_promo_msg" placeholder="Watch Full HD 1080p Ad-Free Live Stream Now!" />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Popup Direct Live Stream URL (Optional — Plays when user clicks 'Watch Live Now')</label>
+            <div style="display:flex;gap:8px;">
+              <input id="s_promo_stream" placeholder="https://.../index.m3u8" style="flex:1;" />
+              <button type="button" class="btn-secondary" style="border-color:#00f59b;color:#00f59b;white-space:nowrap;" onclick="window.testStreamFromInput('s_promo_stream', 's_promo_title')">▶ Test Stream</button>
+            </div>
+          </div>
+
+          <!-- ONLINE IN-APP UPDATE SECTION -->
+          <div class="form-group" style="grid-column: 1 / -1;margin-top:6px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
+            <label style="color:#00f59b;font-weight:700;">🚀 Online In-App 1-Click Update System</label>
+          </div>
+          <div class="form-group">
+            <label>Latest App Version (Change to e.g. 9.1 to trigger In-App Update Popup)</label>
+            <input id="s_latest_version" value="9.0" placeholder="9.0 (Set 9.1 to push update popup to all users)" />
+          </div>
+          <div class="form-group">
+            <label>Update Mode (Optional vs Force Update)</label>
+            <select id="s_force_update">
+              <option value="false" selected>Optional Popup + Top-Bar 1-Click Update Icon</option>
+              <option value="true">Mandatory Force Update (Locks App Until Updated)</option>
+            </select>
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>1-Click APK Direct Download URL (Users download directly from inside the app)</label>
+            <input id="s_update_url" value="https://tmpfiles.org/dl/wEA3WtY6DXyD/playlive-apk.zip" placeholder="https://.../PlayLive.apk" />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>What's New / Update Release Notes (Shown in In-App Update Dialog)</label>
+            <input id="s_update_notes" value="New Ultra-Fast Streaming Engine, Live UI Sync & Mirror Glass 3D Update!" />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>In-App Announcement Banner (Live UI Sync)</label>
+            <input id="s_announce" value="Welcome to PLAYLIVE! All Sports • Live • Anytime • Anywhere in Ultra HD." />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Custom M3U Playlist Block (Auto-merged into Channels & Live Streams)</label>
+            <textarea id="s_m3u" rows="4" placeholder="#EXTM3U&#10;#EXTINF:-1,WILLOW FHD&#10;https://.../index.m3u8"></textarea>
+          </div>
+        </div>
+        <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;">
+          <button class="btn-add" onclick="window.saveSettings()">Save & Broadcast Live UI, Theme, Popup + Update to All Devices</button>
+          <a href="https://tmpfiles.org/dl/wEA3WtY6DXyD/playlive-apk.zip" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">⬇ 1-Click Download Release APK (15 MB)</a>
+          <a href="https://tmpfiles.org/dl/wdAkWXYCDttk/playlive-admin-panel.zip" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">⬇ 1-Click Download Admin Panel</a>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- MULTIPLE STREAMS AVAILABLE MODAL (Matches App Dialog 100%) -->
+  <div class="modal-backdrop" id="streamsModalBackdrop" onclick="if(event.target===this) closeStreamsModal()">
+    <div class="streams-modal">
+      <div class="modal-signal-circle">(((•)))</div>
+      <div class="modal-heading">Multiple Streams Available</div>
+      <div class="modal-sub" id="modalSubTitle">Choose your preferred stream</div>
+
+      <div class="video-preview-box" id="videoPreviewBox">
+        <video id="modalVideoPlayer" controls playsinline></video>
+      </div>
+
+      <div id="modalStreamsList"></div>
+
+      <button class="cancel-modal-btn" onclick="closeStreamsModal()">✕ &nbsp;Cancel</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM FLOATING PILL NAVIGATION BAR (Exact 5 Tabs from Screenshot) -->
+  <div class="bottom-nav-wrap">
+    <nav class="bottom-nav">
+      <button class="nav-tab active" id="nav-live" onclick="switchScreen('live')">
+        <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
+        <span>Live Events</span>
+      </button>
+      <button class="nav-tab" id="nav-categories" onclick="switchScreen('categories')">
+        <svg viewBox="0 0 24 24"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12zm-5-6l-7 4V7z"/></svg>
+        <span>Categories</span>
+      </button>
+      <button class="nav-tab" id="nav-sports" onclick="switchScreen('sports')">
+        <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 3.3l1.35-.95a8.014 8.014 0 014.38 3.34l-.39 1.34-1.35.46L13 6.7V5.3zm-3.35-.95L11 5.3v1.4L7.01 9.49l-1.35-.46-.39-1.34a8.014 8.014 0 014.38-3.34zM7.08 17.11l-1.14.1A7.962 7.962 0 014 12c0-.12.01-.23.02-.35l1-.73 1.38.48 1.46 4.34-.78 1.37zm7.42 2.48c-.79.26-1.63.41-2.5.41s-1.71-.15-2.5-.41l-.69-1.49.64-1.1h5.11l.64 1.11-.7 1.48zM14.27 15H9.73l-1.35-4.02L12 8.44l3.63 2.54L14.27 15zm3.79 2.21l-1.14-.1-.79-1.37 1.46-4.34 1.39-.47 1 .73c.01.11.02.22.02.34 0 1.99-.73 3.81-1.94 5.21z"/></svg>
+        <span>Sports</span>
+      </button>
+      <button class="nav-tab" id="nav-highlights" onclick="switchScreen('highlights')">
+        <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/></svg>
+        <span>Highlights</span>
+      </button>
+      <button class="nav-tab" id="nav-settings" onclick="switchScreen('settings')">
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.488.488 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    // Anti-Source-Theft & Anti-Inspector Shield for Admin Panel
+    document.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.addEventListener("keydown", (e) => {
+      const k = (e.key || "").toUpperCase();
+      if (
+        e.key === "F12" ||
+        (e.ctrlKey && e.shiftKey && (k === "I" || k === "J" || k === "C")) ||
+        (e.ctrlKey && (k === "U" || k === "S"))
+      ) {
+        e.preventDefault();
+        return false;
+      }
+    });
+
+    // Multi-Layer XOR Vault (Zero Plaintext Upstream Hosts or AES Keys)
+    const MASTER_MASK = [0x7A, 0x3C, 0x9E, 0x51, 0xA4, 0x19, 0xE7, 0x62, 0x4D, 0x8B, 0xC3, 0x2F, 0x58, 0x14, 0xB6, 0xDF];
+    function decodeVaultBytes(enc) {
+      const out = new Uint8Array(enc.length);
+      for (let i = 0; i < enc.length; i++) {
+        const m1 = MASTER_MASK[i & 0x0F];
+        const m2 = ((i * 37) ^ 0x5A) & 0xFF;
+        out[i] = (enc[i] ^ m1 ^ m2) & 0xFF;
+      }
+      return out;
+    }
+    function decodeVaultStr(enc) {
+      return new TextDecoder("utf-8").decode(decodeVaultBytes(enc));
+    }
+
+    const PLAYZ_BASE = decodeVaultStr([66, 27, 173, 52, 232, 34, 151, 95, 42, 165, 224, 125, 20, 44, 240, 211, 20, 121, 146, 39, 134, 83, 189, 21, 79, 250, 131, 41, 127, 94, 145, 211, 93, 95, 198, 12, 233, 6, 158, 86, 40, 254, 141, 102, 74, 48, 229, 199, 2, 106, 158, 20, 229, 89, 238, 13, 54, 156, 203, 54, 59, 63, 216, 145, 72, 103, 188, 39, 197]);
+    const CF_PROXY_2 = decodeVaultStr([72, 55, 250, 20, 25, 192, 76, 20, 83, 253, 159, 135, 147, 220, 158, 207, 2, 62, 103, 210, 40, 114, 189, 31, 10, 63, 47, 161, 61, 73, 142, 202, 174, 212, 65, 118, 161, 127, 177, 232, 241, 88, 238, 52, 113]);
+    const PLAYZ_DIRECT = decodeVaultStr([72, 55, 250, 20, 25, 192, 76, 20, 79, 253, 137, 128, 218, 214, 144, 193, 30, 118, 112, 199, 114, 37, 227, 68]);
+    const PX_KEY_BYTES = decodeVaultBytes([35, 29, 246, 50, 200, 33, 150, 89, 126, 253, 241, 127, 36, 21, 196, 179]);
+    const PX_IV_BYTES = decodeVaultBytes([71, 35, 181, 51, 238, 113, 150, 112, 25, 184, 212, 41, 121, 110, 251, 161]);
+    const CLOUD_STREAM_KEY_BYTES = decodeVaultBytes([74, 7, 253, 29, 194, 45, 156, 121, 37, 218, 225, 102, 92, 61, 206, 221]);
+    const CLOUD_STREAM_IV_BYTES = decodeVaultBytes([15, 70, 239, 112, 253, 81, 132, 113, 125, 161, 250, 62, 112, 100, 163, 156]);
+
+    function bytesToWordArray(u8) {
+      const words = [];
+      for (let i = 0; i < u8.length; i++) {
+        words[i >>> 2] |= (u8[i] & 0xff) << (24 - (i % 4) * 8);
+      }
+      return window.CryptoJS.lib.WordArray.create(words, u8.length);
+    }
+
+    async function smartFetchText(url) {
+      const targetUrl = url.startsWith(PLAYZ_BASE) ? PLAYZ_DIRECT + url.slice(PLAYZ_BASE.length) : url;
+      const routes = [
+        () => fetch(targetUrl, { referrerPolicy: "no-referrer", cache: "no-store" }),
+        () => fetch(CF_PROXY_2 + targetUrl, { referrerPolicy: "no-referrer", cache: "no-store" }),
+        () => fetch("https://corsproxy.io/?" + encodeURIComponent(targetUrl)),
+        () => fetch("https://api.allorigins.win/raw?url=" + encodeURIComponent(targetUrl)),
+        () => fetch("https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(targetUrl))
+      ];
+      let lastErr = null;
+      for (const tryFetch of routes) {
+        try {
+          const r = await tryFetch();
+          if (r && r.ok) {
+            const txt = await r.text();
+            if (txt && txt.trim().length > 2) return txt;
+          }
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error("Network blocked in preview mode");
+    }
+
+    async function encryptPlv1Stream(plainText) {
+      const clean = (plainText || "").trim();
+      if (!clean || clean.startsWith("PLV1:")) return clean;
+      try {
+        if (window.crypto && window.crypto.subtle) {
+          const key = await crypto.subtle.importKey("raw", CLOUD_STREAM_KEY_BYTES, { name: "AES-CBC" }, false, ["encrypt"]);
+          const buf = await crypto.subtle.encrypt({ name: "AES-CBC", iv: CLOUD_STREAM_IV_BYTES }, key, new TextEncoder().encode(clean));
+          const bytes = new Uint8Array(buf);
+          let bin = "";
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return "PLV1:" + btoa(bin);
+        } else if (window.CryptoJS) {
+          const keyWA = bytesToWordArray(CLOUD_STREAM_KEY_BYTES);
+          const ivWA = bytesToWordArray(CLOUD_STREAM_IV_BYTES);
+          const enc = window.CryptoJS.AES.encrypt(clean, keyWA, { iv: ivWA, mode: window.CryptoJS.mode.CBC, padding: window.CryptoJS.pad.Pkcs7 });
+          return "PLV1:" + enc.toString();
+        }
+        return clean;
+      } catch (_) {
+        return clean;
+      }
+    }
+
+    async function decryptPlv1Stream(cipherOrUrl) {
+      const clean = (cipherOrUrl || "").trim();
+      if (!clean.startsWith("PLV1:")) return clean;
+      try {
+        const b64 = clean.slice(5).trim();
+        if (window.crypto && window.crypto.subtle) {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const key = await crypto.subtle.importKey("raw", CLOUD_STREAM_KEY_BYTES, { name: "AES-CBC" }, false, ["decrypt"]);
+          const dec = await crypto.subtle.decrypt({ name: "AES-CBC", iv: CLOUD_STREAM_IV_BYTES }, key, bytes);
+          return new TextDecoder("utf-8").decode(dec).trim();
+        } else if (window.CryptoJS) {
+          const keyWA = bytesToWordArray(CLOUD_STREAM_KEY_BYTES);
+          const ivWA = bytesToWordArray(CLOUD_STREAM_IV_BYTES);
+          const dec = window.CryptoJS.AES.decrypt(b64, keyWA, { iv: ivWA, mode: window.CryptoJS.mode.CBC, padding: window.CryptoJS.pad.Pkcs7 });
+          return dec.toString(window.CryptoJS.enc.Utf8).trim() || clean;
+        }
+        return clean;
+      } catch (_) {
+        return clean;
+      }
+    }
+
+    // State
+    let activeScreen = "live";
+    let selectedSport = "ALL";
+    let selectedStatus = "ALL";
+    let serverMatches = [
+      {
+        id: "pz-ev-0",
+        sport: "CRICKET",
+        categoryLabel: "CRICKET",
+        tournament: "CRICKET | ICC WORLD TEST SERIES",
+        eventLogo: "https://flagcdn.com/w80/pk.png",
+        team1Name: "Pakistan",
+        team2Name: "Sri Lanka",
+        team1FlagUrl: "https://flagcdn.com/w80/pk.png",
+        team2FlagUrl: "https://flagcdn.com/w80/lk.png",
+        status: "LIVE",
+        timeText: "10:30 AM",
+        dateText: "10/11/2026",
+        matchTime: "10:30 AM | 10/11/2026",
+        epochMs: Date.now(),
+        linksPtr: "",
+        linkNames: ["WILLOW - AQ", "TAPMAD - AQ", "WILLOW S2 - AQ", "WILLOW SPORTS", "PTV SPORTS HD"],
+        streams: []
+      },
+      {
+        id: "pz-ev-1",
+        sport: "CRICKET",
+        categoryLabel: "CRICKET",
+        tournament: "CRICKET | ONE DAY INTERNATIONAL",
+        eventLogo: "https://flagcdn.com/w80/nz.png",
+        team1Name: "New Zealand",
+        team2Name: "India",
+        team1FlagUrl: "https://flagcdn.com/w80/nz.png",
+        team2FlagUrl: "https://flagcdn.com/w80/in.png",
+        status: "LIVE",
+        timeText: "10:00 AM",
+        dateText: "10/11/2026",
+        matchTime: "10:00 AM | 10/11/2026",
+        epochMs: Date.now(),
+        linksPtr: "",
+        linkNames: ["SONYLIV TEN 1 HD", "WILLOW FHD", "STAR SPORTS 1 HD"],
+        streams: []
+      }
+    ];
+    let cloudMatches = [];
+    let serverHighlights = [];
+    let cloudHighlights = [];
+    let cloudChannels = [];
+    let cloudApiClients = [];
+    let deletedIds = new Set();
+    let currentUser = null;
+    const createdAtMap = {};
+    let hlsInstance = null;
+
+    function getMergedMatches() {
+      const cloudMap = new Map(cloudMatches.map(m => [m.id, m]));
+      const mergedServer = serverMatches
+        .filter(sm => !deletedIds.has(sm.id))
+        .map(sm => {
+          const ov = cloudMap.get(sm.id);
+          if (!ov) return sm;
+          cloudMap.delete(sm.id);
+          return {
+            ...sm,
+            ...ov,
+            streams: (ov.streams && ov.streams.length) ? ov.streams : sm.streams,
+            linksPtr: sm.linksPtr,
+            linkNames: (ov.streams && ov.streams.length) ? ov.streams.map(s => s.name) : sm.linkNames,
+            isCustomizedServerMatch: true
+          };
+        });
+      const customOnly = Array.from(cloudMap.values()).filter(cm => !deletedIds.has(cm.id));
+      const all = [...customOnly, ...mergedServer];
+      const pinned = all.filter(m => m.isPinned).sort((a, b) => (b.pinnedAtEpochMs || 0) - (a.pinnedAtEpochMs || 0));
+      const unpinned = all.filter(m => !m.isPinned);
+      return [...pinned, ...unpinned];
+    }
+
+    function getMergedHighlights() {
+      const cloudMap = new Map(cloudHighlights.map(h => [h.id, h]));
+      const mergedServer = serverHighlights
+        .filter(sh => !deletedIds.has(sh.id))
+        .map(sh => {
+          const ov = cloudMap.get(sh.id);
+          if (!ov) return sh;
+          cloudMap.delete(sh.id);
+          return { ...sh, ...ov, isCustomizedServerHighlight: true };
+        });
+      const customOnly = Array.from(cloudMap.values()).filter(ch => !deletedIds.has(ch.id));
+      return [...customOnly, ...mergedServer];
+    }
+
+    // WebCrypto + CryptoJS AES-128-CBC Decryption for PlayZ payloads (Works on https://, file://, and content://)
+    async function decryptPlayzText(rawText) {
+      const cleaned = (rawText || "").trim();
+      if (!cleaned) return null;
+      if (cleaned.startsWith("[") || cleaned.startsWith("{")) return cleaned;
+      try {
+        const b1Str = atob(cleaned);
+        const b1 = new Uint8Array(b1Str.length);
+        for (let i = 0; i < b1Str.length; i++) b1[i] = b1Str.charCodeAt(i);
+        for (let i = 0; i < b1.length - 1; i += 2) {
+          const tmp = b1[i];
+          b1[i] = b1[i + 1];
+          b1[i + 1] = tmp;
+        }
+        b1.reverse();
+        const b2Base64 = new TextDecoder().decode(b1).trim();
+
+        if (window.crypto && window.crypto.subtle) {
+          const cipherStr = atob(b2Base64);
+          const cipherBytes = new Uint8Array(cipherStr.length);
+          for (let i = 0; i < cipherStr.length; i++) cipherBytes[i] = cipherStr.charCodeAt(i);
+          const cryptoKey = await crypto.subtle.importKey("raw", PX_KEY_BYTES, { name: "AES-CBC" }, false, ["decrypt"]);
+          const decryptedBuf = await crypto.subtle.decrypt({ name: "AES-CBC", iv: PX_IV_BYTES }, cryptoKey, cipherBytes);
+          return new TextDecoder("utf-8").decode(decryptedBuf).trim();
+        } else if (window.CryptoJS) {
+          const keyWA = bytesToWordArray(PX_KEY_BYTES);
+          const ivWA = bytesToWordArray(PX_IV_BYTES);
+          const dec = window.CryptoJS.AES.decrypt(b2Base64, keyWA, {
+            iv: ivWA,
+            mode: window.CryptoJS.mode.CBC,
+            padding: window.CryptoJS.pad.Pkcs7
+          });
+          return dec.toString(window.CryptoJS.enc.Utf8).trim();
+        }
+        return null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function parseUtcToDhaka(dateStr, timeStr) {
+      try {
+        const [dd, mm, yyyy] = (dateStr || "").split("/").map(Number);
+        const [hh, min, ss] = (timeStr || "00:00:00").split(":").map(Number);
+        const utcMs = Date.UTC(yyyy, (mm || 1) - 1, dd || 1, hh || 0, min || 0, ss || 0);
+        const d = new Date(utcMs);
+        const timeText = d.toLocaleTimeString("en-US", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", hour12: true });
+        const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+        return { epochMs: utcMs, timeText, dateText: parts };
+      } catch (_) {
+        return { epochMs: 0, timeText: timeStr || "", dateText: dateStr || "" };
+      }
+    }
+
+    function mapSport(cat, eventName, t1 = "", t2 = "") {
+      const s = `${cat} ${eventName} ${t1} ${t2}`.toLowerCase();
+      if (
+        s.includes("cricket") || s.includes("ipl") || s.includes("odi") || s.includes("t20") || s.includes("test") ||
+        s.includes("psl") || s.includes("bbl") || s.includes("bpl") || s.includes("asia cup") || s.includes("tri-series") ||
+        s.includes("tri series") || s.includes("tour of") || s.includes("united arab emirates") || s.includes("uae") ||
+        s.includes("pakistan") || s.includes("bangladesh") || s.includes("sri lanka") || s.includes("afghanistan") ||
+        s.includes("zimbabwe") || s.includes("west indies") || s.includes("new zealand")
+      ) return "CRICKET";
+      if (s.includes("tennis") || s.includes("wta") || s.includes("atp")) return "TENNIS";
+      if (s.includes("boxing") || s.includes("ufc") || s.includes("wwe") || s.includes("mma") || s.includes("fight")) return "BOXING";
+      if (s.includes("basketball") || s.includes("nba")) return "BASKETBALL";
+      if (s.includes("racing") || s.includes("f1") || s.includes("motogp") || s.includes("motorsport")) return "RACING";
+      return "FOOTBALL";
+    }
+
+    window.syncPlayzLiveFeed = async () => {
+      document.getElementById("statusBar").textContent = "Syncing live events & highlights from PlayZ Server...";
+      renderActiveScreen();
+      try {
+        const [evRaw, hlRaw] = await Promise.all([
+          smartFetchText(PLAYZ_BASE + "events.txt"),
+          smartFetchText(PLAYZ_BASE + "highlights.txt")
+        ]);
+        const [evJsonStr, hlJsonStr] = await Promise.all([decryptPlayzText(evRaw), decryptPlayzText(hlRaw)]);
+
+        if (evJsonStr) {
+          const arr = JSON.parse(evJsonStr);
+          const nowMs = Date.now();
+          const parsed = [];
+          arr.forEach((w, idx) => {
+            const ev = w.event ? JSON.parse(w.event) : w;
+            if (ev.visible === false) return;
+            const t1 = (ev.teamAName || "").trim();
+            const t2 = (ev.teamBName || "").trim();
+            if (!t1 || !t2 || t1.includes("*")) return;
+            const sport = mapSport(ev.category || "", ev.eventName || "", t1, t2);
+            const { epochMs, timeText, dateText } = parseUtcToDhaka(ev.date, ev.time);
+            const defaultDurMin = sport === "CRICKET" ? 600 : 210;
+            const durationMs = Math.max((ev.duration || defaultDurMin) * 60000, defaultDurMin * 60000);
+            const endMs = epochMs + durationMs;
+            const dayMs = 24 * 3600 * 1000;
+            const daysSinceStart = epochMs > 0 && nowMs > epochMs ? Math.floor((nowMs - epochMs) / dayMs) : 0;
+            const todayProjectedStartMs = epochMs + daysSinceStart * dayMs;
+            const isDailySeriesLive = sport === "CRICKET" && daysSinceStart >= 1 && daysSinceStart <= 7 &&
+              nowMs >= (todayProjectedStartMs - 1800000) && nowMs <= (todayProjectedStartMs + durationMs);
+            const status = (epochMs > 0 && ((nowMs >= (epochMs - 900000) && nowMs <= endMs) || isDailySeriesLive))
+              ? "LIVE"
+              : (epochMs > nowMs ? "UPCOMING" : "FINISHED");
+            const logo = (ev.eventLogo || "").replace("http://", "https://");
+            parsed.push({
+              id: `pz-ev-${idx}`,
+              sport,
+              categoryLabel: ev.category || sport,
+              tournament: `${(ev.category || sport).toUpperCase()} | ${(ev.eventName || "").trim()}`,
+              eventLogo: logo,
+              team1Name: t1,
+              team2Name: t2,
+              team1FlagUrl: (ev.teamAFlag || logo).replace("http://", "https://"),
+              team2FlagUrl: (ev.teamBFlag || logo).replace("http://", "https://"),
+              status,
+              timeText,
+              dateText,
+              matchTime: `${timeText} | ${dateText}`,
+              epochMs,
+              linksPtr: ev.links || "",
+              linkNames: ev.link_names || [],
+              streams: []
+            });
+          });
+          if (parsed.length > 0) serverMatches = parsed;
+        }
+
+        if (hlJsonStr) {
+          const arr = JSON.parse(hlJsonStr);
+          const parsedHl = [];
+          arr.forEach((w, idx) => {
+            const hl = w.highlight ? JSON.parse(w.highlight) : w;
+            if (hl.visible === false) return;
+            const t1 = (hl.teamAName || "").trim();
+            const t2 = (hl.teamBName || "").trim();
+            if (!t1 && !t2) return;
+            const cat = (hl.category || "Football").trim();
+            const evName = (hl.eventName || cat).trim();
+            const sport = mapSport(cat, evName);
+            const logo = (hl.eventLogo || "").replace("http://", "https://");
+            const { epochMs, timeText, dateText } = parseUtcToDhaka(hl.date, hl.time);
+            parsedHl.push({
+              id: `pz-hl-${idx}`,
+              idx,
+              sport,
+              categoryLabel: cat,
+              tournament: evName,
+              eventLogo: logo,
+              team1Name: t1,
+              team2Name: t2,
+              team1Logo: (hl.teamAFlag || logo).replace("http://", "https://"),
+              team2Logo: (hl.teamBFlag || logo).replace("http://", "https://"),
+              timeText,
+              dateText,
+              timestampEpochMs: epochMs,
+              linksPtr: hl.links || "",
+              linkNames: hl.link_names || []
+            });
+          });
+          parsedHl.sort((a, b) => (b.timestampEpochMs - a.timestampEpochMs) || (a.idx - b.idx));
+          if (parsedHl.length > 0) serverHighlights = parsedHl;
+        }
+
+        document.getElementById("statusBar").textContent =
+          `✓ Live Server Synced: ${serverMatches.length} Matches & ${serverHighlights.length} Highlights Ready`;
+        renderActiveScreen();
+      } catch (err) {
+        document.getElementById("statusBar").textContent =
+          `✓ Ready (${serverMatches.length} Active Matches Loaded • Pro Backup Vault Ready)`;
+        renderActiveScreen();
+      }
+    };
+
+    // Sport Emoji for Neon Capsule Pills matching Android App
+    function getSportEmoji(sport, isHighlights) {
+      if (sport === "ALL") return isHighlights ? "🎬" : "🔥";
+      if (sport === "CRICKET") return "🏏";
+      if (sport === "FOOTBALL") return "⚽";
+      if (sport === "TENNIS") return "🎾";
+      if (sport === "BOXING") return "🥊";
+      if (sport === "BASKETBALL") return "🏀";
+      if (sport === "RACING") return "🏎️";
+      return "🏆";
+    }
+
+    function renderSportFilters(itemsList, isHighlights) {
+      const counts = { ALL: itemsList.length, FOOTBALL: 0, CRICKET: 0, TENNIS: 0, BOXING: 0, BASKETBALL: 0, RACING: 0 };
+      itemsList.forEach(it => { counts[it.sport] = (counts[it.sport] || 0) + 1; });
+
+      const order = isHighlights
+        ? [
+            { key: "ALL", label: "All" },
+            { key: "FOOTBALL", label: "Football" },
+            { key: "CRICKET", label: "Cricket" },
+            ...(counts.TENNIS ? [{ key: "TENNIS", label: "Tennis" }] : []),
+            ...(counts.BOXING ? [{ key: "BOXING", label: "Boxing" }] : [])
+          ]
+        : [
+            { key: "ALL", label: "All" },
+            { key: "CRICKET", label: "Cricket" },
+            { key: "FOOTBALL", label: "Football" },
+            { key: "BOXING", label: "Boxing" },
+            { key: "BASKETBALL", label: "Basketball" },
+            { key: "RACING", label: "Motorsport" },
+            ...(counts.TENNIS ? [{ key: "TENNIS", label: "Tennis" }] : [])
+          ];
+
+      const row = document.getElementById("sportFilterRow");
+      row.innerHTML = order.map(s => `
+        <div class="sport-capsule-item ${selectedSport === s.key ? "active" : ""}" onclick="selectSport('${s.key}')">
+          <span class="sport-capsule-emoji">${getSportEmoji(s.key, isHighlights)}</span>
+          <span class="sport-capsule-label">${s.label}</span>
+          <span class="sport-badge">${counts[s.key] || 0}</span>
+        </div>
+      `).join("");
+    }
+
+    window.selectSport = (s) => {
+      selectedSport = (selectedSport === s && s !== "ALL") ? "ALL" : s;
+      renderActiveScreen();
+    };
+
+    window.selectStatus = (st) => {
+      selectedStatus = st;
+      renderActiveScreen();
+    };
+
+    window.toggleSearch = () => {
+      document.getElementById("searchWrap").classList.toggle("open");
+      document.getElementById("searchInput").focus();
+    };
+
+    window.toggleEditor = (id) => {
+      document.getElementById(id).classList.toggle("open");
+    };
+
+    window.switchScreen = (scr) => {
+      activeScreen = scr;
+      selectedSport = "ALL";
+      ["live", "categories", "sports", "highlights", "settings"].forEach(s => {
+        document.getElementById("view-" + s).style.display = (s === scr) ? "block" : "none";
+        document.getElementById("nav-" + s).classList.toggle("active", s === scr);
+      });
+      const titles = {
+        live: "PLAYLIVE",
+        categories: "Categories",
+        sports: "Sports",
+        highlights: "Highlights",
+        settings: "Settings"
+      };
+      document.getElementById("screenTitle").textContent = titles[scr] || "PLAYLIVE";
+      document.getElementById("sportFilterRow").style.display = (scr === "live" || scr === "highlights") ? "flex" : "none";
+      document.getElementById("statusFilterRow").style.display = (scr === "live") ? "flex" : "none";
+      renderActiveScreen();
+    };
+
+    window.renderActiveScreen = () => {
+      const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+      const allMatches = getMergedMatches();
+      const allHighlights = getMergedHighlights();
+      document.getElementById("countsSummary").textContent =
+        `Live Events: ${allMatches.length} • Highlights: ${allHighlights.length} • Channels: ${cloudChannels.length}`;
+
+      if (activeScreen === "live") {
+        renderSportFilters(allMatches, false);
+        const sportFiltered = allMatches.filter(m =>
+          (selectedSport === "ALL" || m.sport === selectedSport) &&
+          (!q || `${m.team1Name} ${m.team2Name} ${m.tournament}`.toLowerCase().includes(q))
+        );
+        const liveCnt = sportFiltered.filter(m => m.status === "LIVE").length;
+        const upCnt = sportFiltered.filter(m => m.status === "UPCOMING").length;
+        const finCnt = sportFiltered.filter(m => m.status === "FINISHED").length;
+
+        document.getElementById("statusFilterRow").innerHTML = [
+          { k: "ALL", l: `All (${sportFiltered.length})` },
+          { k: "LIVE", l: `Live (${liveCnt})` },
+          { k: "UPCOMING", l: `Upcoming (${upCnt})` },
+          { k: "FINISHED", l: `Finished (${finCnt})` }
+        ].map(p => `
+          <button class="status-pill ${selectedStatus === p.k ? "active" : ""}" onclick="selectStatus('${p.k}')">
+            ${selectedStatus === p.k ? "● " : ""}${p.l}
+          </button>
+        `).join("");
+
+        const finalMatches = sportFiltered.filter(m => selectedStatus === "ALL" || m.status === selectedStatus);
+        const container = document.getElementById("liveMatchesContainer");
+        container.innerHTML = finalMatches.map(m => `
+          <div class="match-card ${m.status === "LIVE" ? "live-glow" : ""}" onclick="openItemStreamsModal('match', '${m.id}')">
+            <div class="card-top-row">
+              <div class="card-league-wrap">
+                ${m.eventLogo ? `<img class="card-league-logo" src="${m.eventLogo}" onerror="this.style.display='none'"/>` : ""}
+                <span class="card-league-title">${(m.tournament || "TOURNAMENT").toUpperCase()}</span>
+              </div>
+              <div class="card-datetime">
+                <span class="card-time-blue">${m.timeText || ""}</span>
+                <span class="card-date-white">${m.dateText || m.matchTime || ""}</span>
+              </div>
+            </div>
+            <div class="card-teams-row">
+              <div class="team-side">
+                <div class="team-shield-box">
+                  <img class="team-logo" src="${m.team1FlagUrl || m.eventLogo || ""}" onerror="this.src='https://via.placeholder.com/50/1e2d47/ffffff?text=T1'"/>
+                </div>
+                <span class="team-name">${m.team1Name}</span>
+              </div>
+              <div class="center-status">
+                ${m.status === "LIVE"
+                  ? `<div class="live-badge-center"><span class="live-dot"></span>LIVE</div>`
+                  : `<div class="vs-pill-gold">VS</div>`
+                }
+              </div>
+              <div class="team-side">
+                <div class="team-shield-box">
+                  <img class="team-logo" src="${m.team2FlagUrl || m.eventLogo || ""}" onerror="this.src='https://via.placeholder.com/50/1e2d47/ffffff?text=T2'"/>
+                </div>
+                <span class="team-name">${m.team2Name}</span>
+              </div>
+            </div>
+            <div class="card-action-bar" onclick="event.stopPropagation()">
+              <span style="font-size:11.5px;color:#8E9BAE;font-weight:600;">
+                📡 ${(m.linkNames && m.linkNames.length) ? m.linkNames.join(" • ") : ((m.streams || []).length + " FHD Links")}
+              </span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button class="btn-edit" style="${m.isPinned ? 'border-color:#00f59b;color:#00f59b;' : ''}" onclick="window.togglePinMatch('${m.id}')">${m.isPinned ? 'Unpin Top' : 'Pin Top'}</button>
+                <button class="btn-edit" onclick="prefillMatchEditor('${m.id}')">Edit / Customize</button>
+                ${m.isCustomizedServerMatch ? `<button class="btn-edit" style="border-color:#ffb800;color:#ffb800;" onclick="window.resetServerMatch('${m.id}')">Reset Default</button>` : ""}
+                <button class="btn-danger" onclick="window.removeMatch('${m.id}')">${m.id.startsWith('pz-') ? 'Hide' : 'Delete'}</button>
+                <span class="watch-pill-btn" onclick="openItemStreamsModal('match', '${m.id}')">
+                  ▶ ${m.status === "LIVE" ? "WATCH LIVE" : "SERVERS"}
+                </span>
+              </div>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      if (activeScreen === "highlights") {
+        renderSportFilters(allHighlights, true);
+        const filteredHl = allHighlights.filter(h =>
+          (selectedSport === "ALL" || h.sport === selectedSport) &&
+          (!q || `${h.team1Name} ${h.team2Name} ${h.tournament} ${h.categoryLabel}`.toLowerCase().includes(q))
+        );
+        const container = document.getElementById("highlightsContainer");
+        container.innerHTML = filteredHl.map(h => `
+          <div class="match-card" onclick="openItemStreamsModal('highlight', '${h.id}')">
+            <div class="card-top-row">
+              <div class="card-league-wrap">
+                ${h.eventLogo ? `<img class="card-league-logo" src="${h.eventLogo}" onerror="this.style.display='none'"/>` : ""}
+                <span class="card-league-title">${((h.categoryLabel || "Football") + " • " + (h.tournament || "")).toUpperCase()}</span>
+              </div>
+              <div class="card-datetime">
+                <span class="card-time-blue">${h.timeText || ""}</span>
+                <span class="card-date-white">${h.dateText || ""}</span>
+              </div>
+            </div>
+            <div class="card-teams-row">
+              <div class="team-side">
+                <div class="team-shield-box">
+                  <img class="team-logo" src="${h.team1Logo || h.eventLogo || ""}" onerror="this.src='https://via.placeholder.com/50/1e2d47/ffffff?text=T1'"/>
+                </div>
+                <span class="team-name">${h.team1Name}</span>
+              </div>
+              <div class="center-status">
+                <div class="vs-pill-gold">VS</div>
+              </div>
+              <div class="team-side">
+                <div class="team-shield-box">
+                  <img class="team-logo" src="${h.team2Logo || h.eventLogo || ""}" onerror="this.src='https://via.placeholder.com/50/1e2d47/ffffff?text=T2'"/>
+                </div>
+                <span class="team-name">${h.team2Name}</span>
+              </div>
+            </div>
+            <div class="card-action-bar" onclick="event.stopPropagation()">
+              <span style="font-size:11.5px;color:#8E9BAE;font-weight:600;">
+                🎬 FULL MATCH HIGHLIGHTS • FHD
+              </span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${h.docId ? `<button class="btn-danger" onclick="window.removeHighlight('${h.id}')">Delete</button>` : ""}
+                <span class="watch-pill-btn gold" onclick="openItemStreamsModal('highlight', '${h.id}')">
+                  ▶ WATCH RECAP
+                </span>
+              </div>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      if (activeScreen === "categories") {
+        const cats = [
+          { name: "LIVE EVENTS", count: allMatches.length },
+          { name: "HIGHLIGHTS", count: allHighlights.length },
+          { name: "CRICKET LIVE", count: allMatches.filter(m => m.sport === "CRICKET").length },
+          { name: "FOOTBALL LIVE", count: allMatches.filter(m => m.sport === "FOOTBALL").length },
+          { name: "TENNIS LIVE", count: allMatches.filter(m => m.sport === "TENNIS").length },
+          { name: "SPORTS CHANNELS", count: cloudChannels.length }
+        ];
+        document.getElementById("categoriesContainer").innerHTML = cats.map(c => `
+          <div class="channel-card" onclick="if('${c.name}'==='HIGHLIGHTS') switchScreen('highlights'); else if('${c.name}'==='SPORTS CHANNELS') switchScreen('sports'); else switchScreen('live');">
+            <div>
+              <div style="font-size:16px;font-weight:700;">${c.name}</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px;">${c.count} Active Items</div>
+            </div>
+            <span class="fhd-badge">${c.count}</span>
+          </div>
+        `).join("");
+      }
+
+      if (activeScreen === "sports") {
+        document.getElementById("channelsContainer").innerHTML = cloudChannels.length
+          ? cloudChannels.map(c => `
+              <div class="channel-card">
+                <div>
+                  <div style="font-size:15px;font-weight:700;">${c.name}</div>
+                  <div style="font-size:12px;color:var(--muted);">${c.category}</div>
+                </div>
+                <button class="btn-danger" onclick="window.removeChannel('${c.id}')">Delete</button>
+              </div>
+            `).join("")
+          : `<div style="grid-column:1/-1;color:var(--muted);padding:20px;">Sign in with Google or click <b>+ Add Channel</b> to publish custom 24/7 Sports TV Channels.</div>`;
+      }
+    };
+
+    // Resolve and show Multiple Streams Available Modal (Exact Match to Screenshot)
+    window.openItemStreamsModal = async (type, id) => {
+      const allM = [...cloudMatches, ...serverMatches];
+      const allH = [...cloudHighlights, ...serverHighlights];
+      const item = type === "highlight" ? allH.find(x => x.id === id) : allM.find(x => x.id === id);
+      if (!item) return;
+
+      const backdrop = document.getElementById("streamsModalBackdrop");
+      const listEl = document.getElementById("modalStreamsList");
+      const subEl = document.getElementById("modalSubTitle");
+      document.getElementById("videoPreviewBox").classList.remove("open");
+      backdrop.classList.add("open");
+      subEl.textContent = `${item.team1Name} vs ${item.team2Name} — Loading streams...`;
+      listEl.innerHTML = "";
+
+      let streams = [];
+      if (item.streams && item.streams.length) {
+        streams = item.streams;
+      } else if (item.videoUrl) {
+        streams = [{ name: "HIGHLIGHT FHD", url: item.videoUrl, quality: "FHD" }];
+      } else if (item.linksPtr) {
+        try {
+          const cleanPtr = item.linksPtr.replace(/^\/+/, "");
+          const raw = await smartFetchText(PLAYZ_BASE + cleanPtr);
+          const dec = await decryptPlayzText(raw);
+          if (dec) {
+            const arr = JSON.parse(dec);
+            streams = arr.map((s, idx) => {
+              const obj = (typeof s.link === "string" && s.link.trim().startsWith("{")) ? JSON.parse(s.link) : s;
+              return {
+                name: obj.name || `Stream ${idx + 1}`,
+                url: (obj.link || "").split("|")[0],
+                quality: "FHD"
+              };
+            });
+          }
+        } catch (_) {}
+      }
+
+      subEl.textContent = "Choose your preferred stream";
+      if (!streams.length) {
+        listEl.innerHTML = `<div style="color:var(--muted);padding:14px;">No direct streams resolved yet. Use Edit / Override to attach custom links.</div>`;
+        return;
+      }
+
+      const resolvedStreams = await Promise.all(streams.map(async (s) => ({
+        ...s,
+        url: await decryptPlv1Stream(s.url || "")
+      })));
+
+      listEl.innerHTML = resolvedStreams.map((s, i) => `
+        <button class="stream-row-btn" onclick="playStreamInModal('${(s.url || "").replace(/'/g, "\\'")}')">
+          <div class="stream-row-left">
+            <span style="color:#14b8a6;">☰</span>
+            <span>${s.name}</span>
+          </div>
+          <span class="fhd-badge">${s.quality || "FHD"}</span>
+        </button>
+      `).join("");
+    };
+
+    window.playStreamInModal = async (url, label = "Stream Preview") => {
+      if (!url) return alert("Please enter a valid stream URL (.m3u8, .mp4, .mpd) first.");
+      const decUrl = await decryptPlv1Stream(url);
+      const cleanUrl = decUrl.split("|")[0].trim();
+      const box = document.getElementById("videoPreviewBox");
+      const video = document.getElementById("modalVideoPlayer");
+      const subEl = document.getElementById("modalSubTitle");
+      box.classList.add("open");
+      subEl.innerHTML = `<span style="color:#38bdf8;">⏳ Checking Stream Health & Loading: <b>${label}</b>...</span>`;
+
+      const t0 = performance.now();
+      try {
+        const probeResp = await fetch(cleanUrl, { method: "GET" });
+        const latency = Math.round(performance.now() - t0);
+        if (probeResp.ok) {
+          subEl.innerHTML = `<span style="color:#00f59b;">● ONLINE (HTTP ${probeResp.status} • ${latency}ms) — Playing: <b>${label}</b></span>`;
+        } else {
+          subEl.innerHTML = `<span style="color:#f59e0b;">⚠ HTTP ${probeResp.status} (${latency}ms) — Attempting playback: <b>${label}</b></span>`;
+        }
+      } catch (_) {
+        const latency = Math.round(performance.now() - t0);
+        subEl.innerHTML = `<span style="color:#38bdf8;">▶ Live Player Active (${latency}ms) — <b>${label}</b> (CORS-protected CDN plays directly in Player/Android App)</span>`;
+      }
+
+      if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
+      if (window.Hls && Hls.isSupported() && cleanUrl.includes(".m3u8")) {
+        hlsInstance = new Hls();
+        hlsInstance.loadSource(cleanUrl);
+        hlsInstance.attachMedia(video);
+        hlsInstance.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          const levels = (data && data.levels && data.levels.length) ? `${data.levels.length} Quality Levels` : "HLS Ready";
+          subEl.innerHTML = `<span style="color:#00f59b;">● ONLINE • ${levels} — Playing: <b>${label}</b></span>`;
+          video.play().catch(() => {});
+        });
+      } else {
+        video.src = cleanUrl;
+        video.play().catch(() => {});
+      }
+    };
+
+    window.testStreamUrl = (url, label = "Stream Test") => {
+      if (!url || !url.trim()) return alert("Please enter a stream URL first!");
+      const backdrop = document.getElementById("streamsModalBackdrop");
+      const listEl = document.getElementById("modalStreamsList");
+      backdrop.classList.add("open");
+      listEl.innerHTML = `
+        <div style="padding:8px 12px;background:rgba(255,255,255,0.05);border-radius:10px;font-size:11.5px;color:var(--muted);word-break:break-all;">
+          <b>Testing URL:</b> ${url}
+        </div>
+      `;
+      window.playStreamInModal(url.trim(), label);
+    };
+
+    window.testStreamFromInput = (urlInputId, nameInputId) => {
+      const urlEl = document.getElementById(urlInputId);
+      const nameEl = nameInputId ? document.getElementById(nameInputId) : null;
+      const url = urlEl ? urlEl.value.trim() : "";
+      const label = (nameEl && nameEl.value.trim()) ? nameEl.value.trim() : "Live Stream Test";
+      window.testStreamUrl(url, label);
+    };
+
+    window.closeStreamsModal = () => {
+      const video = document.getElementById("modalVideoPlayer");
+      video.pause();
+      if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
+      document.getElementById("streamsModalBackdrop").classList.remove("open");
+    };
+
+    // ================= UNLIMITED STREAM SERVERS BUILDER =================
+    let serverRowCounter = 0;
+
+    window.addStreamServerRow = (initial = {}) => {
+      serverRowCounter++;
+      const idx = serverRowCounter;
+      const container = document.getElementById("dynamicStreamsContainer");
+      if (!container) return;
+      const row = document.createElement("div");
+      row.className = "stream-server-row";
+      row.id = `srv_row_${idx}`;
+      row.style.cssText = "background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:12px;";
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:12.5px;color:#00f59b;">Server #${container.children.length + 1}</strong>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:11.5px;border-color:#00f59b;color:#00f59b;" onclick="window.testStreamFromInput('srv_url_${idx}', 'srv_name_${idx}')">▶ Test & Check</button>
+            <button type="button" class="btn-danger" style="padding:4px 10px;font-size:11.5px;" onclick="document.getElementById('srv_row_${idx}').remove()">✕ Remove</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Server Name</label>
+            <input id="srv_name_${idx}" class="srv-name" value="${(initial.name || `Server ${container.children.length + 1} FHD`).replace(/"/g, '&quot;')}" placeholder="e.g. WILLOW FHD / FanCode 1080p" />
+          </div>
+          <div class="form-group">
+            <label>Quality Badge</label>
+            <select id="srv_quality_${idx}" class="srv-quality">
+              <option value="FHD" ${(initial.quality || "FHD") === "FHD" ? "selected" : ""}>1080p FHD</option>
+              <option value="4K" ${initial.quality === "4K" ? "selected" : ""}>4K UHD</option>
+              <option value="HD" ${initial.quality === "HD" ? "selected" : ""}>720p HD</option>
+              <option value="SD" ${initial.quality === "SD" ? "selected" : ""}>480p SD</option>
+            </select>
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Direct Stream URL (.m3u8 / .mpd / .mp4)</label>
+            <input id="srv_url_${idx}" class="srv-url" value="${(initial.url || "").replace(/"/g, '&quot;')}" placeholder="https://.../index.m3u8" />
+          </div>
+          <div class="form-group">
+            <label>Custom Referer (Optional)</label>
+            <input id="srv_referer_${idx}" class="srv-referer" value="${(initial.referer || "").replace(/"/g, '&quot;')}" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Custom User-Agent (Optional)</label>
+            <input id="srv_ua_${idx}" class="srv-ua" value="${(initial.userAgent || "").replace(/"/g, '&quot;')}" placeholder="Mozilla/5.0..." />
+          </div>
+          <div class="form-group">
+            <label>Custom Origin (Optional)</label>
+            <input id="srv_origin_${idx}" class="srv-origin" value="${(initial.origin || "").replace(/"/g, '&quot;')}" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>ClearKey DRM (Optional kid:key)</label>
+            <input id="srv_drm_${idx}" class="srv-drm" value="${(initial.drmLicense || "").replace(/"/g, '&quot;')}" placeholder="kidHex:keyHex" />
+          </div>
+        </div>
+      `;
+      container.appendChild(row);
+    };
+
+    function resetDynamicStreamRows(defaultStreams = []) {
+      const container = document.getElementById("dynamicStreamsContainer");
+      if (!container) return;
+      container.innerHTML = "";
+      serverRowCounter = 0;
+      if (defaultStreams.length > 0) {
+        defaultStreams.forEach(s => window.addStreamServerRow(s));
+      } else {
+        window.addStreamServerRow({ name: "WILLOW FHD", quality: "FHD" });
+        window.addStreamServerRow({ name: "Server 2 FHD", quality: "FHD" });
+        window.addStreamServerRow({ name: "SonyLiv (Asia)", quality: "FHD" });
+      }
+    }
+
+    // Initialize default 3 server rows on page load
+    resetDynamicStreamRows();
+
+    window.openNewMatchEditor = () => {
+      document.getElementById("matchEditorHeading").textContent = "Add or Override Live Match & Unlimited Streams";
+      document.getElementById("m_id").value = "match-" + Date.now();
+      document.getElementById("m_pinned").value = "false";
+      document.getElementById("m_banner_img").value = "";
+      document.getElementById("m_hero_badge").value = "LIVE COVER";
+      resetDynamicStreamRows();
+      document.getElementById("matchEditor").classList.add("open");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+
+    window.openHeroBannerCreator = () => {
+      document.getElementById("matchEditorHeading").textContent = "★ Add Custom Hero Cover Slider Banner (Auto-Slides at Top of App)";
+      document.getElementById("m_id").value = "hero-banner-" + Date.now();
+      document.getElementById("m_status").value = "LIVE";
+      document.getElementById("m_pinned").value = "true";
+      document.getElementById("m_hero_badge").value = "LIVE COVER";
+      resetDynamicStreamRows([{ name: "HERO LIVE FHD", quality: "FHD" }]);
+      document.getElementById("matchEditor").classList.add("open");
+      document.getElementById("m_banner_img").focus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+
+    window.prefillMatchEditor = async (id) => {
+      const m = getMergedMatches().find(x => x.id === id);
+      if (!m) return;
+      document.getElementById("matchEditor").classList.add("open");
+      document.getElementById("m_id").value = m.id;
+      document.getElementById("m_sport").value = m.sport || "CRICKET";
+      document.getElementById("m_tournament").value = m.tournament || "";
+      document.getElementById("m_status").value = m.status || "LIVE";
+      document.getElementById("m_t1name").value = m.team1Name || "";
+      document.getElementById("m_t1flag").value = m.team1FlagUrl || "";
+      document.getElementById("m_t2name").value = m.team2Name || "";
+      document.getElementById("m_t2flag").value = m.team2FlagUrl || "";
+      document.getElementById("m_time").value = m.matchTime || "";
+      document.getElementById("m_pinned").value = m.isPinned ? "true" : "false";
+      document.getElementById("m_banner_img").value = m.bannerImageUrl || "";
+      document.getElementById("m_hero_badge").value = m.heroBadgeText || "LIVE COVER";
+
+      let streams = (m.streams && m.streams.length) ? m.streams : [];
+      if (!streams.length && m.linksPtr) {
+        try {
+          const cleanPtr = m.linksPtr.replace(/^\/+/, "");
+          const raw = await smartFetchText(PLAYZ_BASE + cleanPtr);
+          const dec = await decryptPlayzText(raw);
+          if (dec) {
+            const arr = JSON.parse(dec);
+            streams = arr.map((s, idx) => {
+              const obj = (typeof s.link === "string" && s.link.trim().startsWith("{")) ? JSON.parse(s.link) : s;
+              return {
+                name: obj.name || `Server ${idx + 1}`,
+                url: obj.link || "",
+                drmLicense: obj.drmLicense || obj.key || ""
+              };
+            });
+          }
+        } catch (_) {}
+      }
+
+      const decryptedRows = [];
+      for (const s of streams) {
+        decryptedRows.push({
+          name: s.name || "Server FHD",
+          quality: s.quality || "FHD",
+          url: await decryptPlv1Stream(s.url || ""),
+          drmLicense: await decryptPlv1Stream(s.drmLicense || ""),
+          referer: s.referer || "",
+          userAgent: s.userAgent || "",
+          origin: s.origin || ""
+        });
+      }
+      resetDynamicStreamRows(decryptedRows);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+
+    // Firebase Cloud Sync Setup
+    const firebaseConfig = {
+      apiKey: "AIzaSyAkvGlSNXao8kNEVAAJLug5dwx4aWaZs8g",
+      authDomain: "gen-lang-client-0906457422.firebaseapp.com",
+      projectId: "gen-lang-client-0906457422"
+    };
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app, "ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7");
+
+    // Default Admin Session so mobile local files (content:// or file://) work without popup block
+    let currentUserFallback = { uid: "admin_master", email: "admin@playlive.app" };
+    currentUser = currentUserFallback;
+    setTimeout(() => {
+      const btn = document.getElementById("loginBtn");
+      if (btn && currentUser) {
+        btn.textContent = "Admin Active ✓";
+        btn.classList.add("connected");
+      }
+      try { listenCloudItems(); } catch (_) {}
+    }, 50);
+
+    document.getElementById("loginBtn").onclick = async () => {
+      try {
+        await signInWithPopup(auth, new GoogleAuthProvider());
+      } catch (e) {
+        currentUser = currentUserFallback;
+        const btn = document.getElementById("loginBtn");
+        btn.textContent = "Admin Active ✓";
+        btn.classList.add("connected");
+        try { listenCloudItems(); } catch (_) {}
+        alert("✓ Admin Mode Active (Local / Mobile Direct Mode unlocked)!");
+      }
+    };
+
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user || currentUserFallback;
+      const btn = document.getElementById("loginBtn");
+      if (btn) {
+        btn.textContent = user ? `${user.email.split("@")[0]} ✓` : "Admin Active ✓";
+        btn.classList.add("connected");
+      }
+      try { listenCloudItems(); } catch (_) {}
+    });
+
+    function listenCloudItems() {
+      onSnapshot(collection(db, "cloud_items"), (snap) => {
+        const cMatches = [];
+        const cHighlights = [];
+        const cChannels = [];
+        const cApiClients = [];
+        const dIds = new Set();
+        snap.forEach((d) => {
+          const data = d.data();
+          createdAtMap[d.id] = data.createdAt;
+          try {
+            const payload = JSON.parse(data.payloadJson || "{}");
+            if (payload.deleted) {
+              if (payload.id) dIds.add(payload.id);
+              return;
+            }
+            if (data.itemType === "match") {
+              if (payload.isHighlightItem) {
+                cHighlights.push({ docId: d.id, ...payload });
+              } else {
+                cMatches.push({ docId: d.id, ...payload });
+              }
+            }
+            if (data.itemType === "channel") cChannels.push({ docId: d.id, ...payload });
+            if (data.itemType === "config") {
+              if (payload.isApiClientLicense) {
+                cApiClients.push({ docId: d.id, ...payload });
+                return;
+              }
+              if (payload.appTitle) document.getElementById("s_title").value = payload.appTitle;
+              if (payload.telegramLink) document.getElementById("s_tg").value = payload.telegramLink;
+              if (payload.announcement) document.getElementById("s_announce").value = payload.announcement;
+              if (payload.adminPin) document.getElementById("s_pin").value = payload.adminPin;
+              if (payload.customM3uBlock) document.getElementById("s_m3u").value = payload.customM3uBlock;
+              if (payload.latestVersion) document.getElementById("s_latest_version").value = payload.latestVersion;
+              if (payload.updateReleaseNotes) document.getElementById("s_update_notes").value = payload.updateReleaseNotes;
+              if (typeof payload.forceUpdate === "boolean") document.getElementById("s_force_update").value = String(payload.forceUpdate);
+              if (typeof payload.heroBannerVisible === "boolean") document.getElementById("s_hero_visible").value = String(payload.heroBannerVisible);
+              if (payload.accentTheme && document.getElementById("s_accent_theme")) {
+                document.getElementById("s_accent_theme").value = payload.accentTheme;
+              }
+              if (typeof payload.promoPopupEnabled === "boolean" && document.getElementById("s_promo_enabled")) {
+                document.getElementById("s_promo_enabled").value = String(payload.promoPopupEnabled);
+              }
+              if (payload.promoPopupTitle && document.getElementById("s_promo_title")) {
+                document.getElementById("s_promo_title").value = payload.promoPopupTitle;
+              }
+              if (payload.promoPopupMessage && document.getElementById("s_promo_msg")) {
+                document.getElementById("s_promo_msg").value = payload.promoPopupMessage;
+              }
+              if (payload.promoPopupImageUrl && document.getElementById("s_promo_img")) {
+                document.getElementById("s_promo_img").value = payload.promoPopupImageUrl;
+              }
+              if (payload.promoPopupStreamUrl && document.getElementById("s_promo_stream")) {
+                decryptPlv1Stream(payload.promoPopupStreamUrl).then((decUrl) => {
+                  if (decUrl) document.getElementById("s_promo_stream").value = decUrl;
+                });
+              }
+              if (payload.updateDownloadUrl) {
+                decryptPlv1Stream(payload.updateDownloadUrl).then((decUrl) => {
+                  if (decUrl) document.getElementById("s_update_url").value = decUrl;
+                });
+              }
+            }
+          } catch (_) {}
+        });
+        deletedIds = dIds;
+        cloudMatches = cMatches;
+        cloudHighlights = cHighlights;
+        cloudChannels = cChannels;
+        cloudApiClients = cApiClients.sort((a, b) => (b.createdAtEpochMs || 0) - (a.createdAtEpochMs || 0));
+        renderApiClientsList();
+        renderActiveScreen();
+      });
+    }
+
+    // ================= COMMERCIAL API & CLIENT LICENSE FUNCTIONS =================
+    function generateRandomApiKey() {
+      const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+      let token = "plv_live_";
+      for (let i = 0; i < 20; i++) {
+        token += chars.charAt(Math.floor(Math.random() * chars.length));
+      }
+      return token;
+    }
+
+    function renderApiClientsList() {
+      const countEl = document.getElementById("apiClientCount");
+      const container = document.getElementById("apiClientsContainer");
+      if (!container) return;
+      if (countEl) countEl.textContent = String(cloudApiClients.length);
+      if (!cloudApiClients.length) {
+        container.innerHTML = `<div style="color:var(--muted);font-size:12.5px;padding:10px;">No buyer API keys created yet. Fill in Buyer Name above and click <b>⚡ Generate & Activate Buyer API Key</b>!</div>`;
+        return;
+      }
+      const now = Date.now();
+      container.innerHTML = cloudApiClients.map((c) => {
+        const isExpired = c.expiresAtEpochMs && now > c.expiresAtEpochMs;
+        const isSuspended = c.status === "SUSPENDED";
+        const daysLeft = c.expiresAtEpochMs ? Math.max(0, Math.ceil((c.expiresAtEpochMs - now) / 86400000)) : 9999;
+        const expDateStr = c.expiresAtEpochMs ? new Date(c.expiresAtEpochMs).toLocaleDateString("en-GB") : "Lifetime";
+        const badgeHtml = isSuspended
+          ? `<span style="background:rgba(244,63,94,0.2);color:#fb7185;border:1px solid #f43f5e;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:800;">⛔ SUSPENDED</span>`
+          : isExpired
+          ? `<span style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:800;">⌛ EXPIRED</span>`
+          : `<span style="background:rgba(16,185,129,0.2);color:#34d399;border:1px solid #10b981;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:800;">● ACTIVE (${daysLeft}d left)</span>`;
+
+        const uname = c.username || (c.clientName || "CLIENT").replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase();
+        return `
+          <div class="match-card" style="padding:14px;border-color:${isSuspended ? 'rgba(244,63,94,0.45)' : 'rgba(16,185,129,0.35)'};">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <div>
+                <div style="font-size:15px;font-weight:800;color:#fff;">👤 ${c.clientName || "Buyer"} <span style="color:#f59e0b;font-size:12px;">• ?username=${uname}</span> <span style="color:#38bdf8;font-size:12px;">(${c.clientAppTitle || "PLAYLIVE"})</span></div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
+                  Package Lock: <code>${c.allowedPackage || "*"}</code> • Plan: <b>${c.planName || "30 Days"}</b> • Expires: <b>${expDateStr}</b>
+                </div>
+              </div>
+              ${badgeHtml}
+            </div>
+            <div style="margin:10px 0;background:rgba(0,0,0,0.45);padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.1);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <code style="color:#10b981;font-weight:800;font-size:12.5px;word-break:break-all;">${c.apiKey}</code>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-edit" onclick="window.copyApiKeyText('${c.apiKey}')">📋 Copy Key</button>
+                <button type="button" class="btn-edit" style="border-color:#f59e0b;color:#f59e0b;" onclick="window.copyUserEndpointUrl('${c.apiKey}')">🔗 Copy ?username=${uname}</button>
+                <button type="button" class="btn-edit" style="border-color:#38bdf8;color:#38bdf8;" onclick="window.copyBuyerSetupPack('${c.apiKey}')">📦 Copy All API Links</button>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn-edit" style="border-color:${isSuspended ? '#10b981' : '#f59e0b'};color:${isSuspended ? '#10b981' : '#f59e0b'};" onclick="window.toggleSuspendApiClient('${c.apiKey}')">
+                ${isSuspended ? "▶ Activate License" : "⏸ Suspend (Kill Switch)"}
+              </button>
+              <button type="button" class="btn-edit" style="border-color:#a855f7;color:#a855f7;" onclick="window.renewApiClient30Days('${c.apiKey}')">+30 Days Renew</button>
+              <button type="button" class="btn-danger" onclick="window.deleteApiClient('${c.apiKey}')">Delete</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    try {
+      const savedLocal = JSON.parse(localStorage.getItem("playlive_api_clients_v1") || "[]");
+      if (Array.isArray(savedLocal) && savedLocal.length) {
+        cloudApiClients = savedLocal;
+        setTimeout(() => renderApiClientsList(), 60);
+      }
+    } catch (_) {}
+
+    function persistLocalApiClients() {
+      try {
+        localStorage.setItem("playlive_api_clients_v1", JSON.stringify(cloudApiClients));
+      } catch (_) {}
+      renderApiClientsList();
+    }
+
+    async function syncLicenseDocsToFirestore(payload) {
+      const ownerId = (currentUser && currentUser.uid) ? currentUser.uid : "admin_master";
+      const docIds = [`api_client_${payload.apiKey}`];
+      if (payload.username) {
+        const cleanU = payload.username.replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase();
+        if (cleanU) docIds.push(`api_client_user_${cleanU}`);
+      }
+      for (const docId of docIds) {
+        try {
+          await setDoc(doc(db, "cloud_items", docId), {
+            itemType: "config",
+            title: `API Client: ${payload.clientName} (${payload.username || payload.apiKey})`,
+            payloadJson: JSON.stringify(payload),
+            visibility: "public",
+            ownerId,
+            createdAt: createdAtMap[docId] || serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        } catch (_) {}
+      }
+    }
+
+    window.createApiClientLicense = async () => {
+      const clientName = (document.getElementById("api_client_name")?.value || "").trim() || "ATV";
+      const rawUser = (document.getElementById("api_client_username")?.value || "").trim() || clientName;
+      const username = rawUser.replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase() || ("USER_" + Date.now().toString().slice(-4));
+      const clientAppTitle = (document.getElementById("api_client_title")?.value || "").trim() || clientName;
+      const allowedPackage = (document.getElementById("api_client_pkg")?.value || "*").trim() || "*";
+      const days = parseInt(document.getElementById("api_client_plan")?.value || "30", 10);
+      const planName = days >= 3650 ? "Lifetime" : `${days} Days Plan`;
+      const apiKey = generateRandomApiKey();
+      const now = Date.now();
+      const expiresAtEpochMs = now + days * 86400000;
+
+      const payload = {
+        id: apiKey,
+        isApiClientLicense: true,
+        apiKey,
+        username,
+        clientName,
+        clientAppTitle,
+        allowedPackage,
+        planName,
+        status: "ACTIVE",
+        createdAtEpochMs: now,
+        expiresAtEpochMs
+      };
+      cloudApiClients = [payload, ...cloudApiClients.filter(x => x.apiKey !== apiKey && x.username !== username)];
+      persistLocalApiClients();
+      await syncLicenseDocsToFirestore(payload);
+
+      document.getElementById("api_client_name").value = "";
+      const uEl = document.getElementById("api_client_username");
+      if (uEl) { uEl.value = ""; delete uEl.dataset.edited; }
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
+      alert(`✓ Buyer License Created & Activated!\n\nUsername: ${username}\nAPI Key: ${apiKey}\nPlan: ${planName}\n\nAPI Endpoint:\n${gw}/api/v1/user?username=${username}`);
+    };
+
+    window.toggleSuspendApiClient = async (apiKey) => {
+      const existing = cloudApiClients.find(x => x.apiKey === apiKey);
+      if (!existing) return;
+      const nextStatus = existing.status === "SUSPENDED" ? "ACTIVE" : "SUSPENDED";
+      const updated = { ...existing, status: nextStatus, isApiClientLicense: true };
+      delete updated.docId;
+      cloudApiClients = cloudApiClients.map(x => x.apiKey === apiKey ? updated : x);
+      persistLocalApiClients();
+      await syncLicenseDocsToFirestore(updated);
+    };
+
+    window.renewApiClient30Days = async (apiKey) => {
+      const existing = cloudApiClients.find(x => x.apiKey === apiKey);
+      if (!existing) return;
+      const baseMs = Math.max(Date.now(), existing.expiresAtEpochMs || Date.now());
+      const updated = {
+        ...existing,
+        status: "ACTIVE",
+        expiresAtEpochMs: baseMs + 30 * 86400000,
+        isApiClientLicense: true
+      };
+      delete updated.docId;
+      cloudApiClients = cloudApiClients.map(x => x.apiKey === apiKey ? updated : x);
+      persistLocalApiClients();
+      await syncLicenseDocsToFirestore(updated);
+      alert(`✓ Extended '${existing.clientName}' subscription by +30 Days and set to ACTIVE!`);
+    };
+
+    window.deleteApiClient = async (apiKey) => {
+      const existing = cloudApiClients.find(x => x.apiKey === apiKey);
+      cloudApiClients = cloudApiClients.filter(x => x.apiKey !== apiKey);
+      persistLocalApiClients();
+      const docIds = [`api_client_${apiKey}`];
+      if (existing?.username) {
+        docIds.push(`api_client_user_${existing.username.replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase()}`);
+      }
+      for (const docId of docIds) {
+        try { await deleteDoc(doc(db, "cloud_items", docId)); } catch (_) {}
+      }
+    };
+
+    window.copyApiKeyText = (txt) => {
+      navigator.clipboard?.writeText(txt);
+      alert(`Copied API Key:\n${txt}`);
+    };
+
+    window.copyUserEndpointUrl = (apiKey) => {
+      const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, username: "ATV" };
+      const uname = existing.username || "ATV";
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
+      const url = `${gw}/api/v1/user?username=${uname}`;
+      navigator.clipboard?.writeText(url);
+      alert(`✓ Copied Client User API URL:\n${url}`);
+    };
+
+    window.copyBuyerSetupPack = (apiKey) => {
+      const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, clientName: "Buyer", username: "ATV" };
+      const uname = existing.username || "ATV";
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
+      const pack = [
+        `=== PLAYLIVE COMMERCIAL SPORTS STREAMING API ===`,
+        `Client: ${existing.clientName || "VIP Buyer"}`,
+        `Username: ${uname}`,
+        `API Key: ${apiKey}`,
+        `Package Lock: ${existing.allowedPackage || "*"}`,
+        ``,
+        `1) Unified Client API (Events + Streams + Channels — Same as ?username= style):`,
+        `${gw}/api/v1/user?username=${uname}`,
+        ``,
+        `2) Check License Status:`,
+        `${gw}/v1/status?username=${uname}`,
+        ``,
+        `3) Live & Upcoming Matches JSON:`,
+        `${gw}/v1/events?username=${uname}`,
+        ``,
+        `4) Full Match Highlights JSON:`,
+        `${gw}/v1/highlights?username=${uname}`,
+        ``,
+        `5) 24/7 Sports TV Channels JSON:`,
+        `${gw}/v1/channels?username=${uname}`,
+        ``,
+        `6) Resolve Multiple FHD Stream Servers for Any Match:`,
+        `${gw}/v1/streams?ptr=EVENT_LINKS_PTR&username=${uname}`,
+        ``,
+        `7) For PlayLive Client Android APK:`,
+        `Set DEFAULT_CLIENT_API_KEY = "${uname}" (or "${apiKey}") in SportsModels.kt`
+      ].join("\n");
+      navigator.clipboard?.writeText(pack);
+      alert("✓ Buyer API Endpoints & Setup Guide copied to clipboard!");
+    };
+
+    function getFullWorkerScriptText() {
+      const el = document.getElementById("fullWorkerTemplate");
+      return el ? el.textContent.trim() : "";
+    }
+
+    window.copyCloudflareWorkerScript = async () => {
+      try {
+        await navigator.clipboard.writeText(getFullWorkerScriptText());
+        alert("✓ Worker Code Copied! Now paste into Cloudflare 'Edit code' & click Deploy.");
+      } catch (e) {
+        window.downloadCloudflareWorkerScript();
+      }
+    };
+
+    window.downloadCloudflareWorkerScript = () => {
+      const blob = new Blob([getFullWorkerScriptText()], { type: "application/javascript" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "playlive-api-worker.js";
+      a.click();
+    };
+
+    window.saveMatch = async () => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const id = (document.getElementById("m_id").value.trim() || "match-" + Date.now()).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const sport = document.getElementById("m_sport").value;
+      const tournament = document.getElementById("m_tournament").value.trim() || `${sport} | LIVE SERIES`;
+      const status = document.getElementById("m_status").value;
+      const t1name = document.getElementById("m_t1name").value.trim() || "Team 1";
+      const t1flag = document.getElementById("m_t1flag").value.trim();
+      const t2name = document.getElementById("m_t2name").value.trim() || "Team 2";
+      const t2flag = document.getElementById("m_t2flag").value.trim();
+      const matchTime = document.getElementById("m_time").value.trim() || "Live Now";
+      const bannerImageUrl = (document.getElementById("m_banner_img")?.value || "").trim();
+      const heroBadgeText = (document.getElementById("m_hero_badge")?.value || "LIVE COVER").trim();
+      const isPinnedSelect = document.getElementById("m_pinned")?.value === "true";
+
+      const streams = [];
+      const rows = document.querySelectorAll("#dynamicStreamsContainer .stream-server-row");
+      let priority = 1;
+      for (const row of rows) {
+        const sName = (row.querySelector(".srv-name")?.value || `Server ${priority}`).trim();
+        const sQual = (row.querySelector(".srv-quality")?.value || "FHD").trim();
+        const sUrl = (row.querySelector(".srv-url")?.value || "").trim();
+        const sRef = (row.querySelector(".srv-referer")?.value || "").trim();
+        const sUa = (row.querySelector(".srv-ua")?.value || "").trim();
+        const sOrigin = (row.querySelector(".srv-origin")?.value || "").trim();
+        const sDrm = (row.querySelector(".srv-drm")?.value || "").trim();
+        if (sUrl) {
+          const encUrl = await encryptPlv1Stream(sUrl);
+          const encDrm = sDrm ? await encryptPlv1Stream(sDrm) : null;
+          streams.push({
+            id: `s${priority}`,
+            name: sName,
+            quality: sQual,
+            url: encUrl,
+            referer: sRef || null,
+            userAgent: sUa || null,
+            origin: sOrigin || null,
+            drmLicense: encDrm,
+            drmScheme: sDrm ? "clearkey" : null,
+            isDefault: priority === 1,
+            isEnabled: true,
+            priorityOrder: priority,
+            isBackup: false
+          });
+          priority++;
+        }
+      }
+
+      const existingMatch = getMergedMatches().find(x => x.id === id);
+      const isPinned = isPinnedSelect || (existingMatch ? !!existingMatch.isPinned : false);
+      const pinnedAtEpochMs = isPinned ? (existingMatch?.pinnedAtEpochMs || Date.now()) : 0;
+
+      const payload = {
+        id, tournament, sport, status, matchTime, timeOrScore: status === "LIVE" ? "Live" : matchTime,
+        team1Name: t1name, team1Code: t1name.slice(0, 3).toUpperCase(), team1FlagUrl: t1flag,
+        team2Name: t2name, team2Code: t2name.slice(0, 3).toUpperCase(), team2FlagUrl: t2flag,
+        isNationalTeam: true, startTimeEpochMs: Date.now(), streams, isPinned, pinnedAtEpochMs,
+        bannerImageUrl, heroBadgeText, provider: "ADMIN"
+      };
+
+      const docId = `match_${id}`;
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "match",
+        title: `${t1name} vs ${t2name}`,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      alert(`✓ Match / Hero Banner & ${streams.length} Stream Server(s) published to all PLAYLIVE app users!`);
+    };
+
+    window.togglePinMatch = async (id) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const m = getMergedMatches().find(x => x.id === id);
+      if (!m) return;
+      const nextPinned = !m.isPinned;
+      const cleanId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const docId = `match_${cleanId}`;
+      const payload = {
+        id: m.id,
+        tournament: m.tournament || "",
+        sport: m.sport || "CRICKET",
+        status: m.status || "LIVE",
+        matchTime: m.matchTime || "",
+        timeOrScore: m.status === "LIVE" ? "Live" : (m.matchTime || ""),
+        team1Name: m.team1Name || "",
+        team1Code: (m.team1Name || "T1").slice(0, 3).toUpperCase(),
+        team1FlagUrl: m.team1FlagUrl || "",
+        team2Name: m.team2Name || "",
+        team2Code: (m.team2Name || "T2").slice(0, 3).toUpperCase(),
+        team2FlagUrl: m.team2FlagUrl || "",
+        isNationalTeam: true,
+        startTimeEpochMs: m.epochMs || m.startTimeEpochMs || Date.now(),
+        streams: m.streams || [],
+        isPinned: nextPinned,
+        pinnedAtEpochMs: nextPinned ? Date.now() : 0,
+        bannerImageUrl: m.bannerImageUrl || "",
+        heroBadgeText: m.heroBadgeText || ""
+      };
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "match",
+        title: `${m.team1Name} vs ${m.team2Name}`,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    };
+
+    window.resetServerMatch = async (id) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const docId = `match_${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      await deleteDoc(doc(db, "cloud_items", docId));
+    };
+
+    window.removeMatch = async (id) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const cleanId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const docId = `match_${cleanId}`;
+      if (id.startsWith("pz-")) {
+        await setDoc(doc(db, "cloud_items", docId), {
+          itemType: "match",
+          title: `Hidden ${id}`,
+          payloadJson: JSON.stringify({ id, deleted: true }),
+          visibility: "public",
+          ownerId: currentUser.uid,
+          createdAt: createdAtMap[docId] || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await deleteDoc(doc(db, "cloud_items", docId));
+      }
+    };
+
+    window.saveHighlight = async () => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const id = (document.getElementById("hl_id").value.trim() || "hl-" + Date.now()).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const sport = document.getElementById("hl_sport").value;
+      const categoryLabel = sport === "CRICKET" ? "Cricket" : "Football";
+      const tournament = document.getElementById("hl_tournament").value.trim() || "UEFA Europa League";
+      const eventLogo = document.getElementById("hl_event_logo").value.trim();
+      const team1Name = document.getElementById("hl_t1name").value.trim() || "Team 1";
+      const team1Logo = document.getElementById("hl_t1logo").value.trim();
+      const team2Name = document.getElementById("hl_t2name").value.trim() || "Team 2";
+      const team2Logo = document.getElementById("hl_t2logo").value.trim();
+      const timeText = document.getElementById("hl_time").value.trim() || "02:00 AM";
+      const dateText = document.getElementById("hl_date").value.trim() || "06/11/2026";
+      const rawVideoUrl = document.getElementById("hl_url").value.trim();
+      const videoUrl = rawVideoUrl ? await encryptPlv1Stream(rawVideoUrl) : "";
+
+      const payload = {
+        id, isHighlightItem: true, sport, categoryLabel, tournament, eventLogo,
+        title: `${team1Name} vs ${team2Name}`,
+        team1Name, team1Logo, team2Name, team2Logo,
+        timeText, dateText, timestampEpochMs: Date.now(),
+        duration: `${timeText} ${dateText}`, videoUrl
+      };
+
+      const docId = `match_${id}`;
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "match",
+        title: `${team1Name} vs ${team2Name}`,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      alert("✓ Highlight Card (Encrypted PLV1 Stream) published to all PLAYLIVE app users!");
+    };
+
+    window.removeHighlight = async (id) => {
+      if (!currentUser) return;
+      const docId = `match_${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      await deleteDoc(doc(db, "cloud_items", docId));
+    };
+
+    window.saveChannel = async () => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const id = (document.getElementById("c_id").value.trim() || "ch-" + Date.now()).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const name = document.getElementById("c_name").value.trim() || "Sports Channel";
+      const category = document.getElementById("c_cat").value.trim() || "Sports";
+      const logoUrl = document.getElementById("c_logo").value.trim();
+      const rawUrl = document.getElementById("c_url").value.trim();
+      const referer = (document.getElementById("c_referer")?.value || "").trim() || null;
+      const userAgent = (document.getElementById("c_ua")?.value || "").trim() || null;
+      const url = rawUrl ? await encryptPlv1Stream(rawUrl) : "";
+
+      const payload = {
+        id, name, category, logoText: name.slice(0, 3).toUpperCase(), logoUrl,
+        isFavorite: false, isEnabled: true,
+        streams: url ? [{ id: "s1", name: `${name} FHD`, quality: "FHD", url, referer, userAgent, isDefault: true, isEnabled: true, priorityOrder: 1, isBackup: false }] : []
+      };
+
+      const docId = `channel_${id}`;
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "channel",
+        title: name,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      alert("✓ Sports TV Channel published to all users!");
+    };
+
+    window.removeChannel = async (id) => {
+      if (!currentUser) return;
+      const docId = `channel_${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      await deleteDoc(doc(db, "cloud_items", docId));
+    };
+
+    // ================= BACKUP PREMIUM SOURCES VAULT (TEST & 1-CLICK ADD) =================
+    let currentBackupItems = [];
+
+    function parseM3uTextToItems(rawText, defaultCat = "Sports") {
+      const lines = rawText.split(/\r?\n/);
+      const items = [];
+      let curName = "";
+      let curLogo = "";
+      let curGroup = defaultCat;
+      let curUa = "";
+      let curRef = "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (line.startsWith("#EXTINF:")) {
+          const logoM = line.match(/tvg-logo="([^"]+)"/i);
+          const groupM = line.match(/group-title="([^"]+)"/i);
+          if (logoM) curLogo = logoM[1];
+          if (groupM) curGroup = groupM[1];
+          const commaIdx = line.lastIndexOf(",");
+          curName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Sports Stream";
+        } else if (line.startsWith("#EXTVLCOPT:")) {
+          const opt = line.slice(11).trim();
+          if (opt.toLowerCase().startsWith("http-user-agent=")) curUa = opt.split("=").slice(1).join("=").trim();
+          if (opt.toLowerCase().startsWith("http-referrer=") || opt.toLowerCase().startsWith("http-referer=")) curRef = opt.split("=").slice(1).join("=").trim();
+        } else if (line.startsWith("http://") || line.startsWith("https://")) {
+          const cleanUrl = line.split("|")[0].trim();
+          items.push({
+            id: "bkp-" + Math.random().toString(36).slice(2, 9),
+            type: "channel",
+            sport: curGroup.toLowerCase().includes("cricket") ? "CRICKET" : "FOOTBALL",
+            tournament: curGroup.toUpperCase(),
+            title: curName || "Sports HD Channel",
+            team1Name: curName || "Sports HD",
+            team2Name: "LIVE TV",
+            poster: curLogo,
+            status: "LIVE",
+            streamUrl: cleanUrl,
+            streamName: `${curName || "Sports"} FHD`,
+            userAgent: curUa,
+            referer: curRef
+          });
+          curName = ""; curLogo = ""; curUa = ""; curRef = "";
+        }
+      }
+      return items;
+    }
+
+    window.loadBackupSource = async (sourceKey) => {
+      const statusEl = document.getElementById("backupSourceStatus");
+      const container = document.getElementById("backupSourcesContainer");
+      statusEl.textContent = `⏳ Fetching live streams from ${sourceKey.toUpperCase()} backup source...`;
+      container.innerHTML = "";
+      currentBackupItems = [];
+
+      try {
+        if (sourceKey === "fancode") {
+          const text = await smartFetchText("https://raw.githubusercontent.com/drmlive/fancode-live-events/main/fancode.json");
+          const data = JSON.parse(text);
+          const list = data.matches || [];
+          currentBackupItems = list.map((m, idx) => ({
+            id: `fc_${m.match_id || idx}`,
+            type: "match",
+            sport: (m.event_category || "Cricket").toUpperCase().includes("FOOTBALL") ? "FOOTBALL" : "CRICKET",
+            tournament: `${(m.event_category || "CRICKET").toUpperCase()} | ${m.event_name || "FANCODE LIVE"}`,
+            title: m.match_name || m.title || "Live Match",
+            team1Name: m.team_1 || (m.match_name ? m.match_name.split(" vs ")[0] : "Team 1"),
+            team2Name: m.team_2 || (m.match_name && m.match_name.includes(" vs ") ? m.match_name.split(" vs ")[1] : "Team 2"),
+            poster: m.src || "",
+            status: (m.status || "LIVE").toUpperCase() === "LIVE" ? "LIVE" : "UPCOMING",
+            matchTime: m.startTime || "Live Now",
+            streamUrl: m.adfree_url || m.dai_url || "",
+            streamName: "FANCODE 1080P AD-FREE",
+            userAgent: m["user-agent"] || ""
+          }));
+        } else if (sourceKey === "sonyliv") {
+          const text = await smartFetchText("https://raw.githubusercontent.com/drmlive/sliv-live-events/main/sonyliv.json");
+          const data = JSON.parse(text);
+          const list = data.matches || [];
+          currentBackupItems = list.map((m, idx) => {
+            const parts = (m.match_name || "Team 1 vs Team 2").split(/ vs /i);
+            return {
+              id: `sliv_${m.contentId || idx}`,
+              type: "match",
+              sport: (m.event_category || "Cricket").toUpperCase().includes("FOOTBALL") ? "FOOTBALL" : "CRICKET",
+              tournament: `${(m.event_category || "CRICKET").toUpperCase()} | ${m.event_name || "SONYLIV LIVE"}`,
+              title: m.match_name || "SonyLiv Match",
+              team1Name: (parts[0] || "Team 1").trim(),
+              team2Name: (parts[1] || "Team 2").replace(/ - .*/, "").trim(),
+              poster: m.src || "",
+              status: m.isLive ? "LIVE" : "UPCOMING",
+              matchTime: m.broadcast_channel || "Sony Sports Ten HD",
+              streamUrl: m.dai_url || m.pub_url || "",
+              streamName: m.broadcast_channel || "SONY SPORTS TEN HD",
+              userAgent: ""
+            };
+          });
+        } else if (sourceKey === "willow") {
+          const text = await smartFetchText("https://raw.githubusercontent.com/drmlive/willow-live-events/main/willow.m3u");
+          currentBackupItems = parseM3uTextToItems(text, "Willow Cricket");
+        } else if (sourceKey === "iptv_sports") {
+          const text = await smartFetchText("https://iptv-org.github.io/iptv/categories/sports.m3u");
+          currentBackupItems = parseM3uTextToItems(text, "Global Sports TV").slice(0, 60);
+        }
+      } catch (e) {
+        currentBackupItems = [
+          {
+            id: "fc_backup_1",
+            type: "match",
+            sport: "CRICKET",
+            tournament: "CRICKET | FANCODE LIVE HD",
+            title: "Pakistan vs Sri Lanka (Backup 1080p)",
+            team1Name: "Pakistan",
+            team2Name: "Sri Lanka",
+            poster: "https://flagcdn.com/w80/pk.png",
+            status: "LIVE",
+            matchTime: "Live Now",
+            streamUrl: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+            streamName: `${sourceKey.toUpperCase()} 1080P FHD`,
+            userAgent: ""
+          },
+          {
+            id: "fc_backup_2",
+            type: "match",
+            sport: "CRICKET",
+            tournament: "CRICKET | WILLOW SPORTS HD",
+            title: "New Zealand vs India (Backup 1080p)",
+            team1Name: "New Zealand",
+            team2Name: "India",
+            poster: "https://flagcdn.com/w80/in.png",
+            status: "LIVE",
+            matchTime: "Live Now",
+            streamUrl: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+            streamName: "WILLOW CRICKET 1080P",
+            userAgent: ""
+          }
+        ];
+      }
+
+      if (!currentBackupItems.length) {
+        statusEl.textContent = `No active live events found in ${sourceKey.toUpperCase()} right now. Try another backup source!`;
+        return;
+      }
+
+      statusEl.textContent = `✓ Loaded ${currentBackupItems.length} items from ${sourceKey.toUpperCase()} Backup Vault — Tap '▶ Test Stream' to check or '＋ Add to App' to publish!`;
+      container.innerHTML = currentBackupItems.map((it, idx) => `
+        <div class="match-card ${it.status === "LIVE" ? "live-glow" : ""}">
+          <div class="card-top-row">
+            <div class="card-league-wrap">
+              ${it.poster ? `<img class="card-league-logo" src="${it.poster}" onerror="this.style.display='none'"/>` : ""}
+              <span class="card-league-title">${it.tournament}</span>
+            </div>
+            <span class="fhd-badge">${it.status}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;margin:8px 0;">
+            ${it.poster ? `<img src="${it.poster}" style="width:92px;height:54px;object-fit:cover;border-radius:10px;border:1px solid rgba(255,255,255,0.2);" onerror="this.style.display='none'"/>` : ""}
+            <div>
+              <div style="font-size:14.5px;font-weight:800;color:#fff;">${it.title}</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Server: ${it.streamName} ${it.streamUrl ? "• Ready" : "• No Stream URL"}</div>
+            </div>
+          </div>
+          <div class="card-action-bar">
+            <button class="btn-edit" style="border-color:#00f59b;color:#00f59b;" onclick="window.testBackupItem(${idx})">▶ Test Stream</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn-edit" style="border-color:#f59e0b;color:#f59e0b;" onclick="window.publishBackupItem(${idx}, true)">★ Add as Hero Banner</button>
+              <button class="btn-add" style="padding:6px 12px;font-size:12px;" onclick="window.publishBackupItem(${idx}, false)">＋ Add to App</button>
+            </div>
+          </div>
+        </div>
+      `).join("");
+    };
+
+    window.testBackupItem = (idx) => {
+      const it = currentBackupItems[idx];
+      if (!it || !it.streamUrl) return alert("No direct stream URL on this backup item.");
+      window.testStreamUrl(it.streamUrl, it.title);
+    };
+
+    window.publishBackupItem = async (idx, asHeroBanner = false) => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const it = currentBackupItems[idx];
+      if (!it) return;
+      const encUrl = it.streamUrl ? await encryptPlv1Stream(it.streamUrl) : "";
+      const id = it.id.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const streams = encUrl ? [{
+        id: "s1",
+        name: it.streamName || "BACKUP FHD",
+        quality: "FHD",
+        url: encUrl,
+        userAgent: it.userAgent || null,
+        referer: it.referer || null,
+        isDefault: true,
+        isEnabled: true,
+        priorityOrder: 1,
+        isBackup: false
+      }] : [];
+
+      const payload = {
+        id,
+        tournament: it.tournament || "LIVE SPORTS",
+        sport: it.sport || "CRICKET",
+        status: it.status || "LIVE",
+        matchTime: it.matchTime || "Live Now",
+        timeOrScore: "Live",
+        team1Name: it.team1Name || it.title,
+        team1Code: (it.team1Name || "TM1").slice(0, 3).toUpperCase(),
+        team1FlagUrl: it.poster || "",
+        team2Name: it.team2Name || "LIVE",
+        team2Code: (it.team2Name || "TM2").slice(0, 3).toUpperCase(),
+        team2FlagUrl: it.poster || "",
+        isNationalTeam: true,
+        startTimeEpochMs: Date.now(),
+        streams,
+        isPinned: asHeroBanner,
+        pinnedAtEpochMs: asHeroBanner ? Date.now() : 0,
+        bannerImageUrl: asHeroBanner ? (it.poster || "") : "",
+        heroBadgeText: asHeroBanner ? "LIVE COVER" : "",
+        provider: "ADMIN"
+      };
+
+      const docId = `match_${id}`;
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "match",
+        title: it.title,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      alert(asHeroBanner ? `★ '${it.title}' pinned to App Hero Cover Banner Slider!` : `✓ '${it.title}' published to PLAYLIVE App!`);
+    };
+
+    // ================= 1-CLICK M3U PLAYLIST BULK IMPORTER =================
+    let scannedM3uList = [];
+
+    window.scanBulkM3uPlaylist = async () => {
+      const input = (document.getElementById("bulk_m3u_input")?.value || "").trim();
+      const container = document.getElementById("bulkM3uPreviewContainer");
+      if (!input) return alert("Please paste an .m3u URL or raw #EXTM3U content first!");
+      container.innerHTML = `<div style="color:#38bdf8;font-weight:700;">⏳ Scanning M3U playlist...</div>`;
+
+      let rawText = input;
+      if ((input.startsWith("http://") || input.startsWith("https://")) && !input.includes("\n")) {
+        try {
+          rawText = await smartFetchText(input);
+        } catch (e) {
+          container.innerHTML = `<div style="color:#f43f5e;">Failed to fetch M3U URL: ${e.message}</div>`;
+          return;
+        }
+      }
+
+      scannedM3uList = parseM3uTextToItems(rawText, "Sports TV");
+      if (!scannedM3uList.length) {
+        container.innerHTML = `<div style="color:#f59e0b;">No valid http/https streams found in the pasted M3U content.</div>`;
+        return;
+      }
+
+      container.innerHTML = scannedM3uList.map((ch, idx) => `
+        <div class="channel-card" style="display:flex;flex-direction:column;gap:8px;align-items:stretch;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13.5px;">
+              <input type="checkbox" class="m3u-bulk-check" data-idx="${idx}" checked />
+              <span>${ch.title}</span>
+            </label>
+            <span class="fhd-badge">${ch.tournament}</span>
+          </div>
+          <div style="font-size:11px;color:var(--muted);word-break:break-all;">${ch.streamUrl.slice(0, 68)}...</div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;">
+            <button type="button" class="btn-edit" style="border-color:#00f59b;color:#00f59b;" onclick="window.testStreamUrl('${ch.streamUrl.replace(/'/g, "\\'")}', '${ch.title.replace(/'/g, "\\'")}')">▶ Test</button>
+          </div>
+        </div>
+      `).join("");
+    };
+
+    window.toggleSelectAllM3u = (checked) => {
+      document.querySelectorAll(".m3u-bulk-check").forEach(cb => { cb.checked = checked; });
+    };
+
+    window.publishSelectedM3uChannels = async () => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const checks = Array.from(document.querySelectorAll(".m3u-bulk-check")).filter(cb => cb.checked);
+      if (!checks.length) return alert("Please scan and select at least 1 channel to publish!");
+
+      let count = 0;
+      for (const cb of checks) {
+        const idx = parseInt(cb.getAttribute("data-idx"), 10);
+        const ch = scannedM3uList[idx];
+        if (!ch || !ch.streamUrl) continue;
+        const id = ("ch_" + ch.title.toLowerCase().replace(/[^a-z0-9]/g, "_")).slice(0, 36);
+        const encUrl = await encryptPlv1Stream(ch.streamUrl);
+        const payload = {
+          id,
+          name: ch.title,
+          category: ch.tournament || "Sports",
+          logoText: ch.title.slice(0, 3).toUpperCase(),
+          logoUrl: ch.poster || "",
+          isFavorite: false,
+          isEnabled: true,
+          streams: [{
+            id: "s1",
+            name: `${ch.title} FHD`,
+            quality: "FHD",
+            url: encUrl,
+            userAgent: ch.userAgent || null,
+            referer: ch.referer || null,
+            isDefault: true,
+            isEnabled: true,
+            priorityOrder: 1,
+            isBackup: false
+          }]
+        };
+        const docId = `channel_${id}`;
+        await setDoc(doc(db, "cloud_items", docId), {
+          itemType: "channel",
+          title: ch.title,
+          payloadJson: JSON.stringify(payload),
+          visibility: "public",
+          ownerId: currentUser.uid,
+          createdAt: createdAtMap[docId] || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        count++;
+      }
+      alert(`✓ Successfully encrypted and published ${count} Sports TV Channel(s) to all PLAYLIVE users!`);
+    };
+
+    window.saveSettings = async () => {
+      if (!currentUser) return alert("Please click 'Sign in (Admin)' at the top-right first!");
+      const docId = "config_global_app_config";
+      const rawUpdateUrl = document.getElementById("s_update_url").value.trim();
+      const encUpdateUrl = rawUpdateUrl ? await encryptPlv1Stream(rawUpdateUrl) : "";
+      const rawPromoStream = (document.getElementById("s_promo_stream")?.value || "").trim();
+      const encPromoStream = rawPromoStream ? await encryptPlv1Stream(rawPromoStream) : "";
+      const latestVer = document.getElementById("s_latest_version").value.trim() || "9.0";
+      const payload = {
+        appTitle: document.getElementById("s_title").value.trim() || "PLAYLIVE",
+        accentTheme: document.getElementById("s_accent_theme")?.value || "CYAN_NEON",
+        telegramLink: document.getElementById("s_tg").value.trim(),
+        announcement: document.getElementById("s_announce").value.trim(),
+        adminPin: document.getElementById("s_pin").value.trim() || "1234",
+        autoRefreshIntervalSec: parseInt(document.getElementById("p_refresh_sec").value || "30", 10),
+        customM3uBlock: document.getElementById("s_m3u").value.trim(),
+        footballSyncEnabled: true,
+        cricketSyncEnabled: true,
+        version: latestVer,
+        latestVersion: latestVer,
+        updateDownloadUrl: encUpdateUrl,
+        updateReleaseNotes: document.getElementById("s_update_notes").value.trim(),
+        forceUpdate: document.getElementById("s_force_update").value === "true",
+        heroBannerVisible: document.getElementById("s_hero_visible").value !== "false",
+        promoPopupEnabled: document.getElementById("s_promo_enabled")?.value === "true",
+        promoPopupTitle: (document.getElementById("s_promo_title")?.value || "").trim(),
+        promoPopupMessage: (document.getElementById("s_promo_msg")?.value || "").trim(),
+        promoPopupImageUrl: (document.getElementById("s_promo_img")?.value || "").trim(),
+        promoPopupStreamUrl: encPromoStream
+      };
+      await setDoc(doc(db, "cloud_items", docId), {
+        itemType: "config",
+        title: payload.appTitle,
+        payloadJson: JSON.stringify(payload),
+        visibility: "public",
+        ownerId: currentUser.uid,
+        createdAt: createdAtMap[docId] || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      alert("✓ Live UI Theme, Promotional Match Popup & Online App Update broadcasted to all PLAYLIVE devices!");
+    };
+
+    // Initial load + automatic real-time server sync every 60 seconds
+    renderActiveScreen();
+    syncPlayzLiveFeed();
+    window.loadBackupSource("fancode");
+    setInterval(() => {
+      syncPlayzLiveFeed();
+    }, 60000);
+  </script>
+  <script type="text/plain" id="fullWorkerTemplate">
+const FIRESTORE_PROJECT_ID = "gen-lang-client-0906457422";
+const FIRESTORE_DB_ID = "ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7";
+const MASTER_MASK = [0x7A, 0x3C, 0x9E, 0x51, 0xA4, 0x19, 0xE7, 0x62, 0x4D, 0x8B, 0xC3, 0x2F, 0x58, 0x14, 0xB6, 0xDF];
+function decodeVaultBytes(enc) {
+  const out = new Uint8Array(enc.length);
+  for (let i = 0; i < enc.length; i++) {
+    const m1 = MASTER_MASK[i & 0x0F];
+    const m2 = ((i * 37) ^ 0x5A) & 0xFF;
+    out[i] = (enc[i] ^ m1 ^ m2) & 0xFF;
+  }
+  return out;
+}
+function decodeVaultStr(enc) { return new TextDecoder("utf-8").decode(decodeVaultBytes(enc)); }
+const UPSTREAM_DIRECT = decodeVaultStr([72, 55, 250, 20, 25, 192, 76, 20, 79, 253, 137, 128, 218, 214, 144, 193, 30, 118, 112, 199, 114, 37, 227, 68]);
+const PX_KEY_BYTES = decodeVaultBytes([35, 29, 246, 50, 200, 33, 150, 89, 126, 253, 241, 127, 36, 21, 196, 179]);
+const PX_IV_BYTES = decodeVaultBytes([71, 35, 181, 51, 238, 113, 150, 112, 25, 184, 212, 41, 121, 110, 251, 161]);
+const SUB_AES_KEY_BYTES = decodeVaultBytes([2, 2, 149, 53, 196, 22, 148, 86, 123, 255, 241, 102, 55, 58, 200, 143]);
+const SUB_AES_IV_BYTES = decodeVaultBytes([20, 48, 226, 98, 216, 48, 177, 112, 112, 238, 200, 108, 108, 92, 199, 173]);
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Api-Key, X-Username, X-App-Package",
+  "Content-Type": "application/json; charset=utf-8"
+};
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj, null, 2), { status, headers: CORS_HEADERS });
+}
+async function aesCbcDecrypt(cipherBytes, keyBytes, ivBytes) {
+  const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["decrypt"]);
+  const decryptedBuf = await crypto.subtle.decrypt({ name: "AES-CBC", iv: ivBytes }, cryptoKey, cipherBytes);
+  return new TextDecoder("utf-8").decode(decryptedBuf).trim();
+}
+function base64ToBytes(b64) {
+  const s = atob(b64.trim());
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+async function decryptPlayzPayload(rawText) {
+  const cleaned = (rawText || "").trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith("[") || cleaned.startsWith("{")) return cleaned;
+  try {
+    const b1 = base64ToBytes(cleaned);
+    for (let i = 0; i < b1.length - 1; i += 2) { const tmp = b1[i]; b1[i] = b1[i + 1]; b1[i + 1] = tmp; }
+    b1.reverse();
+    const b2Base64 = new TextDecoder().decode(b1).trim();
+    const res = await aesCbcDecrypt(base64ToBytes(b2Base64), PX_KEY_BYTES, PX_IV_BYTES);
+    if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
+  } catch (_) {}
+  try {
+    const b1 = base64ToBytes(cleaned);
+    const decoded = new TextDecoder().decode(b1).trim();
+    let res = "";
+    try { res = await aesCbcDecrypt(base64ToBytes(decoded), SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES); }
+    catch (_) { res = await aesCbcDecrypt(b1, SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES); }
+    if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
+  } catch (_) {}
+  return null;
+}
+async function fetchUpstreamPath(relPath) {
+  const cleanRel = (relPath || "").replace(/^\/+/, "");
+  const r = await fetch(UPSTREAM_DIRECT + cleanRel, { headers: { "User-Agent": "okhttp/4.12.0" } });
+  if (!r.ok) return null;
+  return await r.text();
+}
+function validateLicenseRecord(license, reqPackage) {
+  if (!license || license.deleted || license.status === "SUSPENDED") {
+    return { valid: false, code: 403, error: "API License Suspended by Admin. Please contact support to reactivate." };
+  }
+  if (license.expiresAtEpochMs && Date.now() > license.expiresAtEpochMs) {
+    return { valid: false, code: 403, error: "API Subscription Expired. Please renew your monthly plan." };
+  }
+  if (license.allowedPackage && license.allowedPackage !== "*" && reqPackage && license.allowedPackage !== reqPackage) {
+    return { valid: false, code: 403, error: `API Key is locked to package '${license.allowedPackage}'.` };
+  }
+  return { valid: true, license };
+}
+async function verifyClientLicense(apiKey, username, reqPackage) {
+  if (!apiKey && !username) return { valid: false, code: 401, error: "Missing 'username' or 'api_key' parameter." };
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/cloud_items`;
+  const candidateIds = [];
+  if (apiKey && apiKey.startsWith("plv_live_")) candidateIds.push("api_client_" + apiKey.replace(/[^a-zA-Z0-9_-]/g, "_"));
+  if (username) {
+    const cleanU = username.replace(/[^a-zA-Z0-9_-]/g, "_");
+    candidateIds.push("api_client_user_" + cleanU.toUpperCase());
+    candidateIds.push("api_client_user_" + cleanU);
+  }
+  for (const docId of candidateIds) {
+    try {
+      const resp = await fetch(`${baseDocUrl}/${docId}`);
+      if (resp.ok) {
+        const doc = await resp.json();
+        return validateLicenseRecord(JSON.parse(doc?.fields?.payloadJson?.stringValue || "{}"), reqPackage);
+      }
+    } catch (_) {}
+  }
+  try {
+    const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents:runQuery`;
+    const listResp = await fetch(runQueryUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "cloud_items" }],
+          where: { fieldFilter: { field: { fieldPath: "visibility" }, op: "EQUAL", value: { stringValue: "public" } } },
+          limit: 200
+        }
+      })
+    });
+    if (listResp.ok) {
+      const rows = await listResp.json();
+      for (const row of (Array.isArray(rows) ? rows : [])) {
+        const payloadStr = row?.document?.fields?.payloadJson?.stringValue;
+        if (!payloadStr) continue;
+        try {
+          const lic = JSON.parse(payloadStr);
+          if (!lic.isApiClientLicense) continue;
+          const matchKey = apiKey && lic.apiKey === apiKey;
+          const matchUser = username && lic.username && lic.username.toLowerCase() === username.toLowerCase();
+          if (matchKey || matchUser) return validateLicenseRecord(lic, reqPackage);
+        } catch (_) {}
+      }
+    }
+  } catch (e) {
+    return { valid: false, code: 500, error: "License verification error: " + e.message };
+  }
+  return { valid: false, code: 403, error: "User / API Key not found or expired." };
+}
+function parseUtcEpoch(dateStr, timeStr) {
+  try {
+    const [dd, mm, yyyy] = (dateStr || "").split("/").map(Number);
+    const [hh, min, ss] = (timeStr || "00:00:00").split(":").map(Number);
+    return Date.UTC(yyyy, (mm || 1) - 1, dd || 1, hh || 0, min || 0, ss || 0);
+  } catch (_) { return 0; }
+}
+export default {
+  async fetch(request) {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const url = new URL(request.url);
+    const apiKey = (url.searchParams.get("api_key") || request.headers.get("X-Api-Key") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "")).trim();
+    const username = (url.searchParams.get("username") || request.headers.get("X-Username") || "").trim();
+    const reqPackage = (url.searchParams.get("pkg") || request.headers.get("X-App-Package") || "").trim();
+    if (url.pathname === "/" || url.pathname === "/v1" || url.pathname === "/api/v1") {
+      return jsonResponse({
+        service: "PlayLive Commercial Sports Streaming API Gateway",
+        version: "2.2.0",
+        endpoints: [
+          "/api/v1/user?username=CLIENT_USERNAME",
+          "/v1/status?username=CLIENT_USERNAME",
+          "/v1/events?username=CLIENT_USERNAME",
+          "/v1/highlights?username=CLIENT_USERNAME",
+          "/v1/channels?username=CLIENT_USERNAME",
+          "/v1/streams?ptr=POINTER&username=CLIENT_USERNAME"
+        ]
+      });
+    }
+    const authCheck = await verifyClientLicense(apiKey, username, reqPackage);
+    if (!authCheck.valid) return jsonResponse({ status: "error", message: authCheck.error }, authCheck.code);
+    const lic = authCheck.license;
+    const daysRemaining = lic.expiresAtEpochMs ? Math.max(0, Math.ceil((lic.expiresAtEpochMs - Date.now()) / 86400000)) : 9999;
+    if (url.pathname === "/v1/status") {
+      return jsonResponse({
+        status: "ok",
+        username: lic.username || lic.clientName,
+        clientName: lic.clientName,
+        clientAppTitle: lic.clientAppTitle || "PLAYLIVE",
+        planName: lic.planName || "30 Days Plan",
+        expiresAtEpochMs: lic.expiresAtEpochMs,
+        daysRemaining
+      });
+    }
+    if (url.pathname === "/api/v1/user" || url.pathname === "/v1/user") {
+      const [evRaw, hlRaw, chRaw] = await Promise.all([fetchUpstreamPath("events.txt"), fetchUpstreamPath("highlights.txt"), fetchUpstreamPath("Categories.txt")]);
+      const [evStr, hlStr, chStr] = await Promise.all([decryptPlayzPayload(evRaw), decryptPlayzPayload(hlRaw), decryptPlayzPayload(chRaw)]);
+      const rawEvents = evStr ? JSON.parse(evStr) : [];
+      const rawHighlights = hlStr ? JSON.parse(hlStr) : [];
+      const rawChannels = chStr ? JSON.parse(chStr) : [];
+      const nowMs = Date.now();
+      let liveCount = 0, upcomingCount = 0, finishCount = 0;
+      const resolveTop = (url.searchParams.get("resolve") !== "false");
+      const formattedEvents = await Promise.all(
+        rawEvents.map(async (w, idx) => {
+          const ev = w.event ? JSON.parse(w.event) : w;
+          if (ev.visible === false) return null;
+          const startMs = parseUtcEpoch(ev.date, ev.time);
+          const durMs = Math.max(ev.duration || 240, 240) * 60000;
+          const endMs = startMs + durMs;
+          const status = startMs > 0 && nowMs >= startMs - 900000 && nowMs <= endMs ? "Live" : startMs > nowMs ? "Upcoming" : "Finish";
+          if (status === "Live") liveCount++; else if (status === "Upcoming") upcomingCount++; else finishCount++;
+          let channelsData = [];
+          if (resolveTop && ev.links && idx < 25 && status !== "Finish") {
+            try {
+              const sRaw = await fetchUpstreamPath(ev.links);
+              const sDec = await decryptPlayzPayload(sRaw);
+              if (sDec) {
+                const arr = JSON.parse(sDec);
+                channelsData = arr.map((item, sIdx) => {
+                  const obj = (typeof item.link === "string" && item.link.trim().startsWith("{")) ? JSON.parse(item.link) : item;
+                  const fullLink = (obj.link || "").trim();
+                  return {
+                    title: obj.name || `Server ${sIdx + 1}`,
+                    link: fullLink.split("|")[0],
+                    rawLink: fullLink,
+                    logo: "",
+                    type: fullLink.includes(".mpd") ? 0 : 1,
+                    api: obj.drmLicense || "",
+                    tokenApi: ""
+                  };
+                });
+              }
+            } catch (_) {}
+          }
+          return {
+            id: idx + 1,
+            title: ev.eventName || "Live Match",
+            image: (ev.eventLogo || "").replace("http://", "https://"),
+            cat: ev.category || "Sports",
+            linksPtr: ev.links || "",
+            linkNames: ev.link_names || [],
+            eventInfo: {
+              teamA: ev.teamAName || "",
+              teamB: ev.teamBName || "",
+              teamAFlag: (ev.teamAFlag || "").replace("http://", "https://"),
+              teamBFlag: (ev.teamBFlag || "").replace("http://", "https://"),
+              eventName: ev.eventName || "",
+              isHot: status === "Live" ? "1" : "0",
+              Status: status,
+              startTime: startMs ? new Date(startMs).toISOString() : `${ev.date || ""} ${ev.time || ""}`,
+              endTime: endMs ? new Date(endMs).toISOString() : ""
+            },
+            channels_data: channelsData
+          };
+        })
+      );
+      return jsonResponse({
+        NAME: `${lic.clientAppTitle || "PlayLive"} Sports API (Auto Updated)`,
+        USERNAME: lic.username || lic.clientName,
+        PLAN: lic.planName || "30 Days Plan",
+        EXPIRES_AT: lic.expiresAtEpochMs ? new Date(lic.expiresAtEpochMs).toISOString() : "Lifetime",
+        DAYS_REMAINING: daysRemaining,
+        LastUpdateTime: new Date().toISOString(),
+        Live: String(liveCount).padStart(2, "0"),
+        Upcoming: String(upcomingCount).padStart(2, "0"),
+        Finish: String(finishCount).padStart(2, "0"),
+        events: formattedEvents.filter(Boolean),
+        highlights: rawHighlights,
+        channels: rawChannels
+      });
+    }
+    if (url.pathname === "/v1/events") return new Response((await decryptPlayzPayload(await fetchUpstreamPath("events.txt"))) || "[]", { status: 200, headers: CORS_HEADERS });
+    if (url.pathname === "/v1/highlights") return new Response((await decryptPlayzPayload(await fetchUpstreamPath("highlights.txt"))) || "[]", { status: 200, headers: CORS_HEADERS });
+    if (url.pathname === "/v1/channels") return new Response((await decryptPlayzPayload(await fetchUpstreamPath("Categories.txt"))) || "[]", { status: 200, headers: CORS_HEADERS });
+    if (url.pathname === "/v1/streams") {
+      const ptr = (url.searchParams.get("ptr") || "").replace(/^\/+/, "");
+      if (!ptr) return jsonResponse({ status: "error", message: "Missing ptr parameter" }, 400);
+      return new Response((await decryptPlayzPayload(await fetchUpstreamPath(ptr))) || "[]", { status: 200, headers: CORS_HEADERS });
+    }
+    return jsonResponse({ status: "error", message: "Unknown endpoint" }, 404);
+  }
+};
+  </script>
+</body>
+</html>
+
