@@ -126,13 +126,184 @@ async function decryptPlayzPayload(rawText) {
   return null;
 }
 
-async function fetchUpstreamPath(relPath) {
+const UPSTREAM_MEM_CACHE = new Map();
+
+function safeJsonParse(str, fallback) {
+  if (!str) return fallback;
+  try {
+    return JSON.parse(str);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function cleanStr(val) {
+  if (val === null || val === undefined) return "";
+  const s = String(val).trim();
+  return s.toLowerCase() === "null" ? "" : s;
+}
+
+function cleanHttpsUrl(val) {
+  const s = cleanStr(val);
+  if (!s) return "";
+  if (s.startsWith("http://")) return "https://" + s.slice(7);
+  if (s.startsWith("https://") || s.startsWith("//")) return s;
+  return "";
+}
+
+async function fetchUpstreamPath(relPath, ttlMs = 45000) {
   const cleanRel = (relPath || "").replace(/^\/+/, "");
+  if (!cleanRel || cleanRel.toLowerCase() === "null") return null;
+  const now = Date.now();
+  const cached = UPSTREAM_MEM_CACHE.get(cleanRel);
+  if (cached && now < cached.exp) {
+    return cached.text;
+  }
   const r = await fetch(UPSTREAM_DIRECT + cleanRel, {
-    headers: { "User-Agent": "okhttp/4.12.0" }
+    headers: { "User-Agent": "okhttp/4.12.0" },
+    cf: { cacheTtl: Math.max(20, Math.floor(ttlMs / 1000)), cacheEverything: true }
   });
   if (!r.ok) return null;
-  return await r.text();
+  const text = await r.text();
+  if (UPSTREAM_MEM_CACHE.size > 160) {
+    const firstKey = UPSTREAM_MEM_CACHE.keys().next().value;
+    if (firstKey) UPSTREAM_MEM_CACHE.delete(firstKey);
+  }
+  UPSTREAM_MEM_CACHE.set(cleanRel, { text, exp: now + ttlMs });
+  return text;
+}
+
+function cleanDisplayBrand(str) {
+  return cleanStr(str).replace(/playz\s*tv/gi, "PlayLive TV");
+}
+
+function parsePipeLinkAndHeaders(rawInput, obj = {}) {
+  const raw = cleanStr(rawInput);
+  const pipeIdx = raw.indexOf("|");
+  let base = (pipeIdx >= 0 ? raw.slice(0, pipeIdx) : raw).trim();
+  if (base.endsWith("?")) base = base.slice(0, -1).trim();
+  if (base.startsWith("http%3A") || base.startsWith("https%3A")) {
+    try {
+      base = decodeURIComponent(base).trim().replace(/\?$/, "");
+    } catch (_) {}
+  }
+  const pipeStr = pipeIdx >= 0 ? raw.slice(pipeIdx + 1).trim() : "";
+  const headers = {};
+  if (pipeStr) {
+    for (const seg of pipeStr.split(/[|&]/)) {
+      const eq = seg.indexOf("=");
+      if (eq <= 0) continue;
+      const kRaw = seg.slice(0, eq).trim().toLowerCase();
+      const vRaw = seg.slice(eq + 1).trim();
+      if (!vRaw) continue;
+      if (kRaw === "user-agent" || kRaw === "useragent" || kRaw === "ua") headers["User-Agent"] = vRaw;
+      else if (kRaw === "referer" || kRaw === "referrer") headers["Referer"] = vRaw;
+      else if (kRaw === "origin") headers["Origin"] = vRaw;
+      else if (kRaw === "cookie") headers["Cookie"] = vRaw;
+    }
+  }
+  const uaObj = cleanStr(obj.userAgent || obj.user_agent || obj.ua);
+  const refObj = cleanStr(obj.referer || obj.referrer);
+  const orgObj = cleanStr(obj.origin);
+  const ckObj = cleanStr(obj.cookie);
+  if (uaObj && !headers["User-Agent"]) headers["User-Agent"] = uaObj;
+  if (refObj && !headers["Referer"]) headers["Referer"] = refObj;
+  if (orgObj && !headers["Origin"]) headers["Origin"] = orgObj;
+  if (ckObj && !headers["Cookie"]) headers["Cookie"] = ckObj;
+  const streamUrl = pipeStr && base ? `${base}|${pipeStr}` : base;
+  return { cleanUrl: base, streamUrl, headers };
+}
+
+function decodeSpShiftedUrl(rawInput) {
+  const trimmed = cleanStr(rawInput);
+  if (!trimmed) return "";
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+  try {
+    const rev = trimmed.split("").reverse().join("");
+    const decoded = new TextDecoder().decode(base64ToBytes(rev));
+    const pipeIdx = decoded.indexOf("|");
+    if (pipeIdx > 0) {
+      const shifted = decoded.slice(0, pipeIdx);
+      const shift = parseInt(decoded.slice(pipeIdx + 1).trim(), 10);
+      if (!Number.isNaN(shift)) {
+        let out = "";
+        for (let i = 0; i < shifted.length; i++) {
+          out += String.fromCharCode(shifted.charCodeAt(i) - shift);
+        }
+        out = out.trim();
+        if (out.startsWith("http://") || out.startsWith("https://")) return out;
+      }
+    }
+  } catch (_) {}
+  return "";
+}
+
+async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
+  const tObj = typeof tokenApiRaw === "string"
+    ? safeJsonParse(tokenApiRaw.trim(), null)
+    : (tokenApiRaw && typeof tokenApiRaw === "object" ? tokenApiRaw : null);
+  if (!tObj) return "";
+  const endpoint = cleanStr(tObj.api || tObj.url).split("|")[0].replace(/\?$/, "");
+  if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) return "";
+
+  const cacheKey = `tok:${endpoint}`;
+  const cached = UPSTREAM_MEM_CACHE.get(cacheKey);
+  if (cached && Date.now() < cached.exp) return cached.text;
+  if (budgetObj.rem <= 0) return "";
+  budgetObj.rem--;
+
+  try {
+    const originMatch = endpoint.match(/^(https?:\/\/[^/]+)/i);
+    const hdrs = {
+      "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    };
+    if (originMatch) hdrs["Referer"] = originMatch[1] + "/";
+    const r = await fetch(endpoint, { headers: hdrs, cf: { cacheTtl: 40, cacheEverything: true } });
+    if (!r.ok) return "";
+    const ctype = (r.headers.get("content-type") || "").toLowerCase();
+    if (ctype.includes("mpegurl") || ctype.includes("video/") || ctype.includes("dash+xml")) {
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 45000 });
+      return endpoint;
+    }
+    const body = (await r.text()).trim();
+    if (!body) return "";
+    if (body.startsWith("#EXTM3U")) {
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 45000 });
+      return endpoint;
+    }
+    const ytMatch = body.match(/"hlsManifestUrl"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/i);
+    if (ytMatch && ytMatch[1]) {
+      const resolved = ytMatch[1].replace(/\\\//g, "/").replace(/\\u0026/g, "&");
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 45000 });
+      return resolved;
+    }
+    if (body.startsWith("{")) {
+      const j = safeJsonParse(body, {});
+      const linkKey = cleanStr(tObj.link_key) || "playback_url";
+      const rawPlay = cleanStr(j[linkKey] || j.playback_url || j.url || j.file || j.stream);
+      const resolved = String(tObj.type || "").toLowerCase() === "sp" ? (decodeSpShiftedUrl(rawPlay) || rawPlay) : rawPlay;
+      if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 45000 });
+        return resolved;
+      }
+    }
+    const clappr = body.match(/return\s*\(\s*\[([^\]]+)\]\s*\)\.join\s*\(\s*["']{2}\s*\)/i);
+    if (clappr && clappr[1]) {
+      const joined = clappr[1].replace(/["',\s\\]/g, "").replace(/\\\//g, "/");
+      if (joined.startsWith("http://") || joined.startsWith("https://")) {
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: joined, exp: Date.now() + 45000 });
+        return joined;
+      }
+    }
+    const unesc = body.replace(/\\\//g, "/");
+    const emb = unesc.match(/(?:m3u8Url|videoUrl|streamUrl|hlsUrl|file|source|src)\s*[:=]\s*["'](https?:\/\/[^"'\s<>]+)["']/i)
+      || unesc.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|mpd)[^\s"'<>]*)/i);
+    if (emb && emb[1]) {
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: emb[1].trim(), exp: Date.now() + 45000 });
+      return emb[1].trim();
+    }
+  } catch (_) {}
+  return "";
 }
 
 // Initial Seed Clients (stored & updated dynamically in CLIENTS_KV once KV is bound)
@@ -311,14 +482,34 @@ function escapeHtml(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+const KV_TG_PENDING_KEY = "playlive_tg_pending_v1";
+
+async function setTgPending(env, pendingObj) {
+  if (!env || !env.CLIENTS_KV) return;
+  if (!pendingObj) {
+    await env.CLIENTS_KV.delete(KV_TG_PENDING_KEY);
+  } else {
+    await env.CLIENTS_KV.put(KV_TG_PENDING_KEY, JSON.stringify({ ...pendingObj, at: Date.now() }));
+  }
+}
+
+async function getTgPending(env) {
+  if (!env || !env.CLIENTS_KV) return null;
+  const raw = await env.CLIENTS_KV.get(KV_TG_PENDING_KEY);
+  const parsed = safeJsonParse(raw, null);
+  if (!parsed || Date.now() - (parsed.at || 0) > 600000) return null;
+  return parsed;
+}
+
 function formatClientSummaryLine(c, nowMs) {
   const isSusp = c.status === "SUSPENDED";
-  const isExp = c.expiresAtEpochMs && nowMs > c.expiresAtEpochMs;
-  const icon = isSusp ? "🔴" : isExp ? "🟡" : "🟢";
-  const remMs = c.expiresAtEpochMs ? Math.max(0, c.expiresAtEpochMs - nowMs) : 0;
-  const remDays = c.expiresAtEpochMs ? Math.ceil(remMs / 86400000) : 9999;
-  const remHours = c.expiresAtEpochMs ? Math.ceil(remMs / 3600000) : 9999;
-  const remTxt = isSusp ? "OFF" : isExp ? "Expired" : (remHours <= 48 ? `${remHours}h left` : `${remDays}d left`);
+  const isUnlim = !c.expiresAtEpochMs;
+  const isExp = !isUnlim && nowMs > c.expiresAtEpochMs;
+  const icon = isSusp ? "🔴" : isExp ? "🟡" : isUnlim ? "♾️" : "🟢";
+  const remMs = isUnlim ? 0 : Math.max(0, c.expiresAtEpochMs - nowMs);
+  const remDays = isUnlim ? 9999 : Math.ceil(remMs / 86400000);
+  const remHours = isUnlim ? 9999 : Math.ceil(remMs / 3600000);
+  const remTxt = isSusp ? "OFF" : isUnlim ? "Unlimited" : isExp ? "Expired" : (remHours <= 48 ? `${remHours}h left` : `${remDays}d left`);
   const priceTxt = c.pricePaid ? ` • ৳${c.pricePaid}` : "";
   const filterTxt = c.matchFilter ? ` 🎯[${c.matchFilter}]` : "";
   return `${icon} <code>${escapeHtml(c.username)}</code> — ${escapeHtml(c.planName || "Plan")} (${remTxt})${priceTxt}${escapeHtml(filterTxt)}`;
@@ -327,16 +518,17 @@ function formatClientSummaryLine(c, nowMs) {
 function buildClientForwardMessage(origin, c) {
   const base = origin.replace(/\/+$/, "");
   const u = c.username;
-  const expStr = c.expiresAtEpochMs ? new Date(c.expiresAtEpochMs).toISOString().slice(0, 10) : "Lifetime";
+  const expStr = c.expiresAtEpochMs ? new Date(c.expiresAtEpochMs).toISOString().slice(0, 10) : "♾️ Unlimited (Lifetime)";
   return [
     `✅ <b>Your Live Sports API is Ready!</b>`,
     ``,
     `🔑 <b>Username:</b> <code>${escapeHtml(u)}</code>`,
     `📦 <b>Plan:</b> ${escapeHtml(c.planName || "30 Days Plan")}`,
     `📅 <b>Valid Until:</b> ${expStr}`,
+    `⚡ <b>Status:</b> ${c.status === "SUSPENDED" ? "🔴 OFF (Suspended)" : "🟢 ACTIVE"}`,
     c.matchFilter ? `🎯 <b>Match Only:</b> ${escapeHtml(c.matchFilter)}` : ``,
     ``,
-    `🌐 <b>Website Link:</b>`,
+    `🌐 <b>Website / JSON Link:</b>`,
     `<code>${base}/api/v1/user.json?username=${escapeHtml(u)}</code>`,
     ``,
     `📱 <b>App Link:</b>`,
@@ -348,12 +540,16 @@ function adminMainKeyboard() {
   return {
     inline_keyboard: [
       [
-        { text: "📋 সব ক্লায়েন্ট (List)", callback_data: "cmd:list" },
-        { text: "📊 আয় ও হিসাব (Stats)", callback_data: "cmd:stats" }
+        { text: "📋 সব ক্লায়েন্ট (ON/OFF)", callback_data: "cmd:list:0" },
+        { text: "📊 আয় ও হিসাব", callback_data: "cmd:stats" }
       ],
       [
-        { text: "🎁 ট্রায়াল গাইড", callback_data: "cmd:help_trial" },
-        { text: "➕ নতুন/রিনিউ গাইড", callback_data: "cmd:help_new" }
+        { text: "➕ নতুন ৩০ দিন", callback_data: "cmd:ask_new30" },
+        { text: "♾️ নতুন আনলিমিটেড", callback_data: "cmd:ask_unlim" }
+      ],
+      [
+        { text: "🎁 ২৪ঘণ্টা ট্রায়াল", callback_data: "cmd:ask_trial" },
+        { text: "⚡ কমান্ড গাইড", callback_data: "cmd:help_new" }
       ]
     ]
   };
@@ -366,14 +562,83 @@ function clientActionKeyboard(c) {
     inline_keyboard: [
       [
         { text: isSusp ? "▶ চালু করুন (ON)" : "⛔ বন্ধ করুন (OFF)", callback_data: `${isSusp ? "on" : "off"}:${u}` },
-        { text: "🔄 +৩০ দিন (Full)", callback_data: `renew30:${u}` }
+        { text: "♾️ আনলিমিটেড করুন", callback_data: `unlim:${u}` }
       ],
       [
-        { text: "📦 ক্লায়েন্ট মেসেজ", callback_data: `msg:${u}` },
+        { text: "🔄 +৩০ দিন", callback_data: `renew30:${u}` },
+        { text: "📅 +৭ দিন", callback_data: `renew7:${u}` }
+      ],
+      [
+        { text: "🔓 ফুল প্যাক (সব ম্যাচ)", callback_data: `full:${u}` },
+        { text: "🎁 ২৪ঘণ্টা ট্রায়াল", callback_data: `trial24:${u}` }
+      ],
+      [
+        { text: "📦 কপি করার লিংক", callback_data: `msg:${u}` },
         { text: "🗑 ডিলিট", callback_data: `del:${u}` }
+      ],
+      [
+        { text: "⬅️ সব ক্লায়েন্ট লিস্ট", callback_data: "cmd:list:0" },
+        { text: "🏠 মেইন মেনু", callback_data: "cmd:menu" }
       ]
     ]
   };
+}
+
+function buildListKeyboard(list, page = 0) {
+  const pageSize = 8;
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = list.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  const rows = slice.map((c) => {
+    const icon = c.status === "SUSPENDED" ? "🔴" : !c.expiresAtEpochMs ? "♾️" : "🟢";
+    return [
+      { text: `${icon} ${c.username}`, callback_data: `info:${c.username}` },
+      { text: c.status === "SUSPENDED" ? "▶ ON" : "⛔ OFF", callback_data: `${c.status === "SUSPENDED" ? "on" : "off"}:${c.username}` },
+      { text: "♾️", callback_data: `unlim:${c.username}` },
+      { text: "+30d", callback_data: `renew30:${c.username}` }
+    ];
+  });
+  const navRow = [];
+  if (safePage > 0) navRow.push({ text: "⬅️ আগের", callback_data: `cmd:list:${safePage - 1}` });
+  navRow.push({ text: "➕ ৩০ দিন", callback_data: "cmd:ask_new30" });
+  navRow.push({ text: "♾️ আনলিমিটেড", callback_data: "cmd:ask_unlim" });
+  if (safePage + 1 < totalPages) navRow.push({ text: "পরের ➡️", callback_data: `cmd:list:${safePage + 1}` });
+  rows.push(navRow);
+  rows.push([{ text: "🏠 মেইন মেনু", callback_data: "cmd:menu" }]);
+  return { inline_keyboard: rows, safePage, totalPages };
+}
+
+function createClientRecord(uname, days, pricePaid, filter = "", isTrial = false) {
+  const nowMs = Date.now();
+  const isUnlimited = (days === 0 || days === null);
+  return {
+    isApiClientLicense: true,
+    username: uname,
+    clientName: uname,
+    clientAppTitle: isTrial ? `${uname} Trial` : `${uname} Sports`,
+    allowedPackage: "*",
+    planName: isUnlimited
+      ? "Unlimited Plan (Lifetime)"
+      : isTrial
+      ? (filter ? "24 Hours Single-Match Trial" : "24 Hours Trial")
+      : `${days} Days Plan`,
+    pricePaid: Math.max(0, Number(pricePaid) || 0),
+    status: "ACTIVE",
+    matchFilter: filter || "",
+    maxEvents: filter ? 1 : 0,
+    includeHighlights: !filter,
+    includeChannels: !filter,
+    createdAtEpochMs: nowMs,
+    expiresAtEpochMs: isUnlimited ? null : nowMs + days * 86400000
+  };
+}
+
+function generateAutoUsername(prefix, reg) {
+  for (let i = 1; i <= 999; i++) {
+    const candidate = `${prefix}${i}`;
+    if (!reg[candidate]) return candidate;
+  }
+  return `${prefix}${Date.now().toString().slice(-4)}`;
 }
 
 async function handleTelegramUpdate(update, env, origin) {
@@ -403,19 +668,140 @@ async function handleTelegramUpdate(update, env, origin) {
     const reg = await loadKvRegistry(env);
     const nowMs = Date.now();
 
-    if (data === "cmd:list") {
+    if (data === "cmd:menu") {
+      await setTgPending(env, null);
       const list = Object.values(reg);
-      const lines = list.map((c) => formatClientSummaryLine(c, nowMs));
-      const buttons = list.slice(0, 12).map((c) => ([
-        { text: `${c.status === "SUSPENDED" ? "🔴" : "🟢"} ${c.username}`, callback_data: `info:${c.username}` },
-        { text: c.status === "SUSPENDED" ? "▶ ON" : "⛔ OFF", callback_data: `${c.status === "SUSPENDED" ? "on" : "off"}:${c.username}` },
-        { text: "+30d", callback_data: `renew30:${c.username}` }
-      ]));
+      const activeCount = list.filter((c) => c.status === "ACTIVE" && (!c.expiresAtEpochMs || nowMs <= c.expiresAtEpochMs)).length;
+      const totalRev = list.reduce((s, c) => s + (Number(c.pricePaid) || 0), 0);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `📋 <b>মোট ক্লায়েন্ট: ${list.length} জন</b>\n\n${lines.join("\n") || "কোনো ক্লায়েন্ট নেই"}`,
+        text: `⚡ <b>PlayLive Admin Control Panel</b>\n🟢 চালু: <b>${activeCount}</b> / মোট <b>${list.length}</b> জন • 💰 মোট বিক্রি: <b>৳${totalRev}</b>\n\nনিচের যেকোনো বাটনে চাপ দাও:`,
         parse_mode: "HTML",
-        reply_markup: { inline_keyboard: buttons }
+        reply_markup: adminMainKeyboard()
+      });
+      return;
+    }
+
+    if (data === "cmd:cancel") {
+      await setTgPending(env, null);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "❌ বাতিল করা হয়েছে।",
+        parse_mode: "HTML",
+        reply_markup: adminMainKeyboard()
+      });
+      return;
+    }
+
+    if (data === "cmd:ask_new30") {
+      await setTgPending(env, { mode: "new30" });
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: [
+          `➕ <b>নতুন ৩০ দিনের ক্লায়েন্ট তৈরি</b>`,
+          ``,
+          `কাস্টমারের <b>নাম</b> (আর চাইলে <b>টাকা</b>) লিখে পাঠাও:`,
+          `যেমন: <code>RAHIM 1200</code> অথবা শুধু <code>RAHIM</code>`,
+          ``,
+          `অথবা ১ ক্লিকে অটো নাম দিয়ে বানাতে নিচের বাটনে চাপ দাও:`
+        ].join("\n"),
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "⚡ ১-ক্লিকে অটো ৩০ দিন বানাও", callback_data: "quick:new30" }],
+            [{ text: "❌ বাতিল", callback_data: "cmd:cancel" }]
+          ]
+        }
+      });
+      return;
+    }
+
+    if (data === "cmd:ask_unlim") {
+      await setTgPending(env, { mode: "unlim" });
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: [
+          `♾️ <b>নতুন আনলিমিটেড (Lifetime) ক্লায়েন্ট তৈরি</b>`,
+          ``,
+          `কাস্টমারের <b>নাম</b> (আর চাইলে <b>টাকা</b>) লিখে পাঠাও:`,
+          `যেমন: <code>VIP1 5000</code> অথবা শুধু <code>VIP1</code>`,
+          ``,
+          `অথবা ১ ক্লিকে অটো বানাতে নিচের বাটনে চাপ দাও:`
+        ].join("\n"),
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "♾️ ১-ক্লিকে অটো আনলিমিটেড বানাও", callback_data: "quick:unlim" }],
+            [{ text: "❌ বাতিল", callback_data: "cmd:cancel" }]
+          ]
+        }
+      });
+      return;
+    }
+
+    if (data === "cmd:ask_trial") {
+      await setTgPending(env, { mode: "trial" });
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: [
+          `🎁 <b>২৪ ঘণ্টার ফ্রি ট্রায়াল তৈরি</b>`,
+          ``,
+          `নাম (আর চাইলে ১ ম্যাচ ফিল্টার) লিখে পাঠাও:`,
+          `• সব ম্যাচ ২৪ঘণ্টা: <code>TEST1</code>`,
+          `• শুধু ১টা নির্দিষ্ট ম্যাচ: <code>TEST1 brazil</code>`,
+          ``,
+          `অথবা ১ ক্লিকে অটো ট্রায়াল বানাও:`
+        ].join("\n"),
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🎁 অটো সব ম্যাচ ট্রায়াল (24h)", callback_data: "quick:trial_all" }],
+            [{ text: "🇧🇷 অটো ব্রাজিল/১-ম্যাচ ট্রায়াল", callback_data: "quick:trial_match" }],
+            [{ text: "❌ বাতিল", callback_data: "cmd:cancel" }]
+          ]
+        }
+      });
+      return;
+    }
+
+    if (data.startsWith("quick:")) {
+      await setTgPending(env, null);
+      const qType = data.split(":")[1];
+      let client;
+      if (qType === "new30") {
+        const uname = generateAutoUsername("USER", reg);
+        client = createClientRecord(uname, 30, 0, "", false);
+      } else if (qType === "unlim") {
+        const uname = generateAutoUsername("VIP", reg);
+        client = createClientRecord(uname, 0, 0, "", false);
+      } else if (qType === "trial_match") {
+        const uname = generateAutoUsername("TRIAL", reg);
+        client = createClientRecord(uname, 1, 0, "brazil", true);
+      } else {
+        const uname = generateAutoUsername("DEMO", reg);
+        client = createClientRecord(uname, 1, 0, "", true);
+      }
+      reg[client.username] = client;
+      await saveKvRegistry(env, reg);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: buildClientForwardMessage(origin, client),
+        parse_mode: "HTML",
+        reply_markup: clientActionKeyboard(client)
+      });
+      return;
+    }
+
+    if (data === "cmd:list" || data.startsWith("cmd:list:")) {
+      const page = parseInt(data.split(":")[2] || "0", 10) || 0;
+      const list = Object.values(reg);
+      const lines = list.slice(page * 8, (page + 1) * 8).map((c) => formatClientSummaryLine(c, nowMs));
+      const kb = buildListKeyboard(list, page);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `📋 <b>মোট ক্লায়েন্ট: ${list.length} জন</b> (পেজ ${kb.safePage + 1}/${kb.totalPages})\n\n${lines.join("\n") || "কোনো ক্লায়েন্ট নেই"}`,
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard: kb.inline_keyboard }
       });
       return;
     }
@@ -424,6 +810,7 @@ async function handleTelegramUpdate(update, env, origin) {
       const list = Object.values(reg);
       const activePaid = list.filter((c) => c.status === "ACTIVE" && (!c.expiresAtEpochMs || nowMs <= c.expiresAtEpochMs) && !c.matchFilter && (c.pricePaid > 0 || !String(c.planName || "").toLowerCase().includes("trial")));
       const activeTrial = list.filter((c) => c.status === "ACTIVE" && (!c.expiresAtEpochMs || nowMs <= c.expiresAtEpochMs) && (c.matchFilter || String(c.planName || "").toLowerCase().includes("trial")));
+      const unlimCount = list.filter((c) => c.status === "ACTIVE" && !c.expiresAtEpochMs).length;
       const suspended = list.filter((c) => c.status === "SUSPENDED");
       const expired = list.filter((c) => c.status === "ACTIVE" && c.expiresAtEpochMs && nowMs > c.expiresAtEpochMs);
       const totalRevenue = list.reduce((sum, c) => sum + (Number(c.pricePaid) || 0), 0);
@@ -433,7 +820,7 @@ async function handleTelegramUpdate(update, env, origin) {
           `📊 <b>PlayLive ব্যবসা রিপোর্ট</b>`,
           ``,
           `👥 <b>মোট ক্লায়েন্ট:</b> ${list.length} জন`,
-          `💎 <b>চালু পেইড ক্লায়েন্ট:</b> ${activePaid.length} জন`,
+          `💎 <b>চালু পেইড ক্লায়েন্ট:</b> ${activePaid.length} জন (♾️ আনলিমিটেড: ${unlimCount})`,
           `🎁 <b>চালু ট্রায়াল:</b> ${activeTrial.length} জন`,
           `⛔ <b>বন্ধ (Suspended):</b> ${suspended.length} জন`,
           `⌛ <b>মেয়াদ শেষ (Expired):</b> ${expired.length} জন`,
@@ -445,40 +832,23 @@ async function handleTelegramUpdate(update, env, origin) {
       return;
     }
 
-    if (data === "cmd:help_trial") {
+    if (data === "cmd:help_trial" || data === "cmd:help_new") {
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
         text: [
-          `🎁 <b>১ সেকেন্ডে ট্রায়াল তৈরি কমান্ড:</b>`,
+          `⚡ <b>সব কমান্ড (হাতে লিখে বা বাটন চেপে):</b>`,
           ``,
-          `• ১ ম্যাচ ট্রায়াল (২৪ ঘণ্টা):`,
-          `<code>/trial TEST1 brazil</code>`,
-          `<code>/trial INDPAK pakistan india</code>`,
-          ``,
-          `• সব ম্যাচ ট্রায়াল (২৪ ঘণ্টা):`,
-          `<code>/trial DEMO1</code>`
+          `• <b>৩০ দিন:</b> <code>/new RAHIM 30 1200</code>`,
+          `• <b>আনলিমিটেড (Lifetime):</b> <code>/unlimited VIP1 5000</code>`,
+          `• <b>৭ দিন:</b> <code>/new KARIM 7 400</code>`,
+          `• <b>২৪ঘণ্টা ট্রায়াল:</b> <code>/trial TEST1</code>`,
+          `• <b>১ ম্যাচ ট্রায়াল:</b> <code>/trial TEST1 brazil</code>`,
+          `• <b>বন্ধ / চালু:</b> <code>/off RAHIM</code> | <code>/on RAHIM</code>`,
+          `• <b>+৩০ দিন রিনিউ:</b> <code>/renew RAHIM 30 1200</code>`,
+          `• <b>ক্লায়েন্ট ডিটেইলস:</b> <code>/info RAHIM</code>`
         ].join("\n"),
-        parse_mode: "HTML"
-      });
-      return;
-    }
-
-    if (data === "cmd:help_new") {
-      await tgApi(env, "sendMessage", {
-        chat_id: chatId,
-        text: [
-          `➕ <b>নতুন পেইড ক্লায়েন্ট ও কন্ট্রোল কমান্ড:</b>`,
-          ``,
-          `• ৩০ দিনের ফুল প্যাক + টাকা হিসাব:`,
-          `<code>/new RAHIM 30 1200</code>`,
-          `• ৭ দিনের প্যাক:`,
-          `<code>/new KARIM 7 400</code>`,
-          `• সাথে সাথে বন্ধ: <code>/off RAHIM</code>`,
-          `• সাথে সাথে চালু: <code>/on RAHIM</code>`,
-          `• মেয়াদ +৩০ দিন: <code>/renew RAHIM 30 1200</code>`,
-          `• ডিটেইলস ও বাটন: <code>/info RAHIM</code>`
-        ].join("\n"),
-        parse_mode: "HTML"
+        parse_mode: "HTML",
+        reply_markup: adminMainKeyboard()
       });
       return;
     }
@@ -487,7 +857,7 @@ async function handleTelegramUpdate(update, env, origin) {
     const uname = sanitizeUsername(unameRaw);
     const client = reg[uname];
     if (!client) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট <code>${escapeHtml(uname)}</code> পাওয়া যায়নি।`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট <code>${escapeHtml(uname)}</code> পাওয়া যায়নি।`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
 
@@ -503,7 +873,7 @@ async function handleTelegramUpdate(update, env, origin) {
       await saveKvRegistry(env, reg);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `⛔ <code>${escapeHtml(uname)}</code> সাথে সাথে <b>বন্ধ (SUSPENDED)</b> করা হয়েছে!`,
+        text: `⛔ <code>${escapeHtml(uname)}</code> সাথে সাথে <b>বন্ধ (OFF)</b> করা হয়েছে!`,
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
@@ -512,23 +882,63 @@ async function handleTelegramUpdate(update, env, origin) {
       await saveKvRegistry(env, reg);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `▶ <code>${escapeHtml(uname)}</code> আবার <b>চালু (ACTIVE)</b> করা হয়েছে!`,
+        text: `▶ <code>${escapeHtml(uname)}</code> আবার <b>চালু (ON)</b> করা হয়েছে!`,
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
-    } else if (act === "renew30") {
-      const baseMs = Math.max(nowMs, client.expiresAtEpochMs || nowMs);
+    } else if (act === "unlim") {
       client.status = "ACTIVE";
-      client.planName = "30 Days Plan";
+      client.planName = "Unlimited Plan (Lifetime)";
       client.matchFilter = "";
       client.maxEvents = 0;
       client.includeHighlights = true;
       client.includeChannels = true;
-      client.expiresAtEpochMs = baseMs + 30 * 86400000;
+      client.expiresAtEpochMs = null;
       await saveKvRegistry(env, reg);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `✅ <code>${escapeHtml(uname)}</code> <b>+৩০ দিন ফুল প্যাক</b> রিনিউ করা হয়েছে!\n\n${buildClientForwardMessage(origin, client)}`,
+        text: `♾️ <code>${escapeHtml(uname)}</code> এখন <b>আনলিমিটেড (Lifetime) + ফুল প্যাক</b> করা হয়েছে!\n\n${buildClientForwardMessage(origin, client)}`,
+        parse_mode: "HTML",
+        reply_markup: clientActionKeyboard(client)
+      });
+    } else if (act === "renew30" || act === "renew7") {
+      const addDays = act === "renew7" ? 7 : 30;
+      const baseMs = Math.max(nowMs, client.expiresAtEpochMs || nowMs);
+      client.status = "ACTIVE";
+      client.planName = `${addDays} Days Plan`;
+      client.matchFilter = "";
+      client.maxEvents = 0;
+      client.includeHighlights = true;
+      client.includeChannels = true;
+      client.expiresAtEpochMs = baseMs + addDays * 86400000;
+      await saveKvRegistry(env, reg);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `✅ <code>${escapeHtml(uname)}</code> <b>+${addDays} দিন ফুল প্যাক</b> রিনিউ করা হয়েছে!\n\n${buildClientForwardMessage(origin, client)}`,
+        parse_mode: "HTML",
+        reply_markup: clientActionKeyboard(client)
+      });
+    } else if (act === "full") {
+      client.status = "ACTIVE";
+      client.matchFilter = "";
+      client.maxEvents = 0;
+      client.includeHighlights = true;
+      client.includeChannels = true;
+      await saveKvRegistry(env, reg);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `🔓 <code>${escapeHtml(uname)}</code>-এর জন্য <b>সব ম্যাচ + হাইলাইটস + চ্যানেল (ফুল অ্যাক্সেস)</b> চালু করা হয়েছে!`,
+        parse_mode: "HTML",
+        reply_markup: clientActionKeyboard(client)
+      });
+    } else if (act === "trial24") {
+      client.status = "ACTIVE";
+      client.planName = "24 Hours Trial";
+      client.expiresAtEpochMs = nowMs + 86400000;
+      await saveKvRegistry(env, reg);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `🎁 <code>${escapeHtml(uname)}</code> ২৪ ঘণ্টার ট্রায়ালে সেট করা হয়েছে!`,
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
@@ -544,7 +954,8 @@ async function handleTelegramUpdate(update, env, origin) {
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
         text: `🗑 ক্লায়েন্ট <code>${escapeHtml(uname)}</code> ডিলিট করা হয়েছে।`,
-        parse_mode: "HTML"
+        parse_mode: "HTML",
+        reply_markup: adminMainKeyboard()
       });
     }
     return;
@@ -585,7 +996,46 @@ async function handleTelegramUpdate(update, env, origin) {
   const reg = await loadKvRegistry(env);
   const nowMs = Date.now();
   const parts = text.split(/\s+/);
-  const cmd = parts[0].split("@")[0].toLowerCase();
+  const isSlash = text.startsWith("/");
+  const cmd = isSlash ? parts[0].split("@")[0].toLowerCase() : "";
+
+  if (!isSlash) {
+    const pending = await getTgPending(env);
+    if (pending) {
+      await setTgPending(env, null);
+      const uname = sanitizeUsername(parts[0]);
+      if (!uname) {
+        await tgApi(env, "sendMessage", { chat_id: chatId, text: "❌ সঠিক ইংরেজি নাম লিখো (যেমন: <code>RAHIM 1200</code>)।", parse_mode: "HTML", reply_markup: adminMainKeyboard() });
+        return;
+      }
+      if (pending.mode === "new30") {
+        const pricePaid = Math.max(0, parseInt(parts[1] || "0", 10) || 0);
+        const client = createClientRecord(uname, 30, pricePaid, "", false);
+        reg[uname] = client;
+        await saveKvRegistry(env, reg);
+        await tgApi(env, "sendMessage", { chat_id: chatId, text: buildClientForwardMessage(origin, client), parse_mode: "HTML", reply_markup: clientActionKeyboard(client) });
+        return;
+      }
+      if (pending.mode === "unlim") {
+        const pricePaid = Math.max(0, parseInt(parts[1] || "0", 10) || 0);
+        const client = createClientRecord(uname, 0, pricePaid, "", false);
+        reg[uname] = client;
+        await saveKvRegistry(env, reg);
+        await tgApi(env, "sendMessage", { chat_id: chatId, text: buildClientForwardMessage(origin, client), parse_mode: "HTML", reply_markup: clientActionKeyboard(client) });
+        return;
+      }
+      if (pending.mode === "trial") {
+        const filter = parts.slice(1).join(" ").trim();
+        const client = createClientRecord(uname, 1, 0, filter, true);
+        reg[uname] = client;
+        await saveKvRegistry(env, reg);
+        await tgApi(env, "sendMessage", { chat_id: chatId, text: buildClientForwardMessage(origin, client), parse_mode: "HTML", reply_markup: clientActionKeyboard(client) });
+        return;
+      }
+    }
+  } else {
+    await setTgPending(env, null);
+  }
 
   if (cmd === "/start" || cmd === "/menu" || cmd === "/help") {
     const list = Object.values(reg);
@@ -597,13 +1047,7 @@ async function handleTelegramUpdate(update, env, origin) {
         `⚡ <b>PlayLive Admin Control Bot</b>`,
         `🟢 চালু ক্লায়েন্ট: <b>${activeCount}</b> / মোট <b>${list.length}</b> • 💰 মোট বিক্রি: <b>৳${totalRev}</b>`,
         ``,
-        `📌 <b>দ্রুত কমান্ড:</b>`,
-        `• <code>/new RAHIM 30 1200</code> — ৩০ দিন (৳১২০০)`,
-        `• <code>/trial TEST1 brazil</code> — ২৪ঘণ্টা ১-ম্যাচ ট্রায়াল`,
-        `• <code>/off ATV</code> বা <code>/on ATV</code> — বন্ধ / চালু`,
-        `• <code>/renew ATV 30 1200</code> — +৩০ দিন বাড়ানো`,
-        `• <code>/info ATV</code> — লিংক ও বাটন`,
-        `• <code>/list</code> — সব ক্লায়েন্ট • <code>/stats</code> — আয় হিসাব`
+        `নিচের <b>বাটন</b> চেপে সবকিছু নিয়ন্ত্রণ করো (ON/OFF, ৩০ দিন, আনলিমিটেড, ট্রায়াল, ডিলিট) অথবা কমান্ড লেখো:`
       ].join("\n"),
       parse_mode: "HTML",
       reply_markup: adminMainKeyboard()
@@ -613,17 +1057,13 @@ async function handleTelegramUpdate(update, env, origin) {
 
   if (cmd === "/list") {
     const list = Object.values(reg);
-    const lines = list.map((c) => formatClientSummaryLine(c, nowMs));
-    const buttons = list.slice(0, 12).map((c) => ([
-      { text: `${c.status === "SUSPENDED" ? "🔴" : "🟢"} ${c.username}`, callback_data: `info:${c.username}` },
-      { text: c.status === "SUSPENDED" ? "▶ ON" : "⛔ OFF", callback_data: `${c.status === "SUSPENDED" ? "on" : "off"}:${c.username}` },
-      { text: "+30d", callback_data: `renew30:${c.username}` }
-    ]));
+    const lines = list.slice(0, 8).map((c) => formatClientSummaryLine(c, nowMs));
+    const kb = buildListKeyboard(list, 0);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `📋 <b>মোট ক্লায়েন্ট: ${list.length} জন</b>\n\n${lines.join("\n") || "কোনো ক্লায়েন্ট নেই"}`,
+      text: `📋 <b>মোট ক্লায়েন্ট: ${list.length} জন</b> (পেজ 1/${kb.totalPages})\n\n${lines.join("\n") || "কোনো ক্লায়েন্ট নেই"}`,
       parse_mode: "HTML",
-      reply_markup: { inline_keyboard: buttons }
+      reply_markup: { inline_keyboard: kb.inline_keyboard }
     });
     return;
   }
@@ -632,6 +1072,7 @@ async function handleTelegramUpdate(update, env, origin) {
     const list = Object.values(reg);
     const activePaid = list.filter((c) => c.status === "ACTIVE" && (!c.expiresAtEpochMs || nowMs <= c.expiresAtEpochMs) && !c.matchFilter && (c.pricePaid > 0 || !String(c.planName || "").toLowerCase().includes("trial")));
     const activeTrial = list.filter((c) => c.status === "ACTIVE" && (!c.expiresAtEpochMs || nowMs <= c.expiresAtEpochMs) && (c.matchFilter || String(c.planName || "").toLowerCase().includes("trial")));
+    const unlimCount = list.filter((c) => c.status === "ACTIVE" && !c.expiresAtEpochMs).length;
     const suspended = list.filter((c) => c.status === "SUSPENDED");
     const expired = list.filter((c) => c.status === "ACTIVE" && c.expiresAtEpochMs && nowMs > c.expiresAtEpochMs);
     const totalRevenue = list.reduce((sum, c) => sum + (Number(c.pricePaid) || 0), 0);
@@ -641,7 +1082,7 @@ async function handleTelegramUpdate(update, env, origin) {
         `📊 <b>PlayLive ব্যবসা রিপোর্ট</b>`,
         ``,
         `👥 <b>মোট ক্লায়েন্ট:</b> ${list.length} জন`,
-        `💎 <b>চালু পেইড ক্লায়েন্ট:</b> ${activePaid.length} জন`,
+        `💎 <b>চালু পেইড ক্লায়েন্ট:</b> ${activePaid.length} জন (♾️ আনলিমিটেড: ${unlimCount})`,
         `🎁 <b>চালু ট্রায়াল:</b> ${activeTrial.length} জন`,
         `⛔ <b>বন্ধ (Suspended):</b> ${suspended.length} জন`,
         `⌛ <b>মেয়াদ শেষ (Expired):</b> ${expired.length} জন`,
@@ -653,31 +1094,37 @@ async function handleTelegramUpdate(update, env, origin) {
     return;
   }
 
-  if (cmd === "/new") {
+  if (cmd === "/new" || cmd === "/unlimited" || cmd === "/unlim" || cmd === "/lifetime") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: "ব্যবহার: <code>/new RAHIM 30 1200</code> অথবা <code>/new TEST1 1 0 brazil</code>", parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: cmd === "/new"
+          ? "ব্যবহার: <code>/new RAHIM 30 1200</code> অথবা <code>/new VIP1 unlimited 5000</code>"
+          : "ব্যবহার: <code>/unlimited VIP1 5000</code>",
+        parse_mode: "HTML",
+        reply_markup: adminMainKeyboard()
+      });
       return;
     }
-    const days = Math.max(1, parseInt(parts[2] || "30", 10) || 30);
-    const pricePaid = Math.max(0, parseInt(parts[3] || "0", 10) || 0);
-    const filter = parts.slice(4).join(" ").trim();
-    const client = {
-      isApiClientLicense: true,
-      username: uname,
-      clientName: uname,
-      clientAppTitle: `${uname} Sports`,
-      allowedPackage: "*",
-      planName: days === 1 ? (filter ? "24 Hours Single-Match Trial" : "24 Hours Trial") : `${days} Days Plan`,
-      pricePaid,
-      status: "ACTIVE",
-      matchFilter: filter,
-      maxEvents: filter ? 1 : 0,
-      includeHighlights: !filter,
-      includeChannels: !filter,
-      createdAtEpochMs: nowMs,
-      expiresAtEpochMs: nowMs + days * 86400000
-    };
+    let days = 30;
+    let pricePaid = 0;
+    let filter = "";
+    if (cmd === "/unlimited" || cmd === "/unlim" || cmd === "/lifetime") {
+      days = 0;
+      pricePaid = Math.max(0, parseInt(parts[2] || "0", 10) || 0);
+      filter = parts.slice(3).join(" ").trim();
+    } else {
+      const rawDays = (parts[2] || "30").toLowerCase();
+      if (rawDays === "0" || rawDays === "unlimited" || rawDays === "unlim" || rawDays === "lifetime" || rawDays === "inf") {
+        days = 0;
+      } else {
+        days = Math.max(1, parseInt(rawDays, 10) || 30);
+      }
+      pricePaid = Math.max(0, parseInt(parts[3] || "0", 10) || 0);
+      filter = parts.slice(4).join(" ").trim();
+    }
+    const client = createClientRecord(uname, days, pricePaid, filter, days === 1 && !pricePaid);
     reg[uname] = client;
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
@@ -692,26 +1139,11 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/trial") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: "ব্যবহার: <code>/trial TEST1 brazil</code> অথবা <code>/trial INDPAK pakistan india</code>", parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: "ব্যবহার: <code>/trial TEST1 brazil</code> অথবা <code>/trial INDPAK pakistan india</code>", parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
     const filter = parts.slice(2).join(" ").trim();
-    const client = {
-      isApiClientLicense: true,
-      username: uname,
-      clientName: uname,
-      clientAppTitle: `${uname} Trial`,
-      allowedPackage: "*",
-      planName: filter ? "24 Hours Single-Match Trial" : "24 Hours Trial",
-      pricePaid: 0,
-      status: "ACTIVE",
-      matchFilter: filter,
-      maxEvents: filter ? 1 : 0,
-      includeHighlights: !filter,
-      includeChannels: !filter,
-      createdAtEpochMs: nowMs,
-      expiresAtEpochMs: nowMs + 86400000
-    };
+    const client = createClientRecord(uname, 1, 0, filter, true);
     reg[uname] = client;
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
@@ -726,14 +1158,14 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/off" || cmd === "/suspend") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। <code>/list</code> দেখে নাম দিন।`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। <code>/list</code> দেখে নাম দিন।`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
     reg[uname].status = "SUSPENDED";
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `⛔ <code>${escapeHtml(uname)}</code> সাথে সাথে <b>বন্ধ (SUSPENDED)</b> করা হয়েছে!`,
+      text: `⛔ <code>${escapeHtml(uname)}</code> সাথে সাথে <b>বন্ধ (OFF)</b> করা হয়েছে!`,
       parse_mode: "HTML",
       reply_markup: clientActionKeyboard(reg[uname])
     });
@@ -743,14 +1175,14 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/on" || cmd === "/activate") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। <code>/list</code> দেখে নাম দিন।`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। <code>/list</code> দেখে নাম দিন।`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
     reg[uname].status = "ACTIVE";
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `▶ <code>${escapeHtml(uname)}</code> আবার <b>চালু (ACTIVE)</b> করা হয়েছে!`,
+      text: `▶ <code>${escapeHtml(uname)}</code> আবার <b>চালু (ON)</b> করা হয়েছে!`,
       parse_mode: "HTML",
       reply_markup: clientActionKeyboard(reg[uname])
     });
@@ -760,25 +1192,31 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/renew") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। ব্যবহার: <code>/renew ATV 30 1200</code>`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। ব্যবহার: <code>/renew ATV 30 1200</code>`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
-    const days = Math.max(1, parseInt(parts[2] || "30", 10) || 30);
+    const rawDays = (parts[2] || "30").toLowerCase();
+    const isUnlim = (rawDays === "0" || rawDays === "unlimited" || rawDays === "unlim" || rawDays === "lifetime");
+    const days = isUnlim ? 0 : Math.max(1, parseInt(rawDays, 10) || 30);
     const addPrice = Math.max(0, parseInt(parts[3] || "0", 10) || 0);
     const c = reg[uname];
-    const baseMs = Math.max(nowMs, c.expiresAtEpochMs || nowMs);
     c.status = "ACTIVE";
-    c.planName = `${days} Days Plan`;
+    c.planName = isUnlim ? "Unlimited Plan (Lifetime)" : `${days} Days Plan`;
     c.matchFilter = "";
     c.maxEvents = 0;
     c.includeHighlights = true;
     c.includeChannels = true;
     c.pricePaid = (Number(c.pricePaid) || 0) + addPrice;
-    c.expiresAtEpochMs = baseMs + days * 86400000;
+    if (isUnlim) {
+      c.expiresAtEpochMs = null;
+    } else {
+      const baseMs = Math.max(nowMs, c.expiresAtEpochMs || nowMs);
+      c.expiresAtEpochMs = baseMs + days * 86400000;
+    }
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: `✅ <code>${escapeHtml(uname)}</code> +${days} দিন রিনিউ হয়েছে!${addPrice ? ` (+৳${addPrice})` : ""}\n\n${buildClientForwardMessage(origin, c)}`,
+      text: `✅ <code>${escapeHtml(uname)}</code> ${isUnlim ? "♾️ আনলিমিটেড" : `+${days} দিন`} রিনিউ হয়েছে!${addPrice ? ` (+৳${addPrice})` : ""}\n\n${buildClientForwardMessage(origin, c)}`,
       parse_mode: "HTML",
       reply_markup: clientActionKeyboard(c)
     });
@@ -788,7 +1226,7 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/info") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি।`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি।`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
     await tgApi(env, "sendMessage", {
@@ -803,7 +1241,7 @@ async function handleTelegramUpdate(update, env, origin) {
   if (cmd === "/del" || cmd === "/delete") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
-      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি।`, parse_mode: "HTML" });
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি।`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
     delete reg[uname];
@@ -811,14 +1249,15 @@ async function handleTelegramUpdate(update, env, origin) {
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
       text: `🗑 ক্লায়েন্ট <code>${escapeHtml(uname)}</code> ডিলিট করা হয়েছে।`,
-      parse_mode: "HTML"
+      parse_mode: "HTML",
+      reply_markup: adminMainKeyboard()
     });
     return;
   }
 
   await tgApi(env, "sendMessage", {
     chat_id: chatId,
-    text: `অজানা কমান্ড! মেনু দেখতে <code>/menu</code> লিখুন।`,
+    text: `অজানা কমান্ড! নিচের বাটন থেকে যেকোনো অপশন বেছে নিন অথবা <code>/menu</code> লিখুন:`,
     parse_mode: "HTML",
     reply_markup: adminMainKeyboard()
   });
@@ -873,7 +1312,22 @@ export default {
     }
 
     if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/v1") && env && env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+      const qAdmin = (url.searchParams.get("admin") || "").trim();
+      const cookieHeader = request.headers.get("Cookie") || "";
+      const hasAdminCookie = cookieHeader.split(";").some((p) => p.trim() === `plv_admin=${adminId}`);
+      if (qAdmin === adminId || hasAdminCookie) {
+        const assetResp = await env.ASSETS.fetch(request);
+        if (qAdmin === adminId) {
+          const h = new Headers(assetResp.headers);
+          h.append("Set-Cookie", `plv_admin=${adminId}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+          return new Response(assetResp.body, { status: assetResp.status, statusText: assetResp.statusText, headers: h });
+        }
+        return assetResp;
+      }
+      if (url.pathname !== "/" && url.pathname !== "/index.html") {
+        return jsonResponse({ status: "error", message: "Forbidden" }, 403);
+      }
     }
 
     const apiKey = (
@@ -926,33 +1380,47 @@ export default {
       const wantHl = lic.includeHighlights !== false;
       const wantCh = lic.includeChannels !== false;
       const [evRaw, hlRaw, chRaw] = await Promise.all([
-        fetchUpstreamPath("events.txt"),
-        wantHl ? fetchUpstreamPath("highlights.txt") : Promise.resolve(""),
-        wantCh ? fetchUpstreamPath("Categories.txt") : Promise.resolve("")
+        fetchUpstreamPath("events.txt", 30000),
+        wantHl ? fetchUpstreamPath("highlights.txt", 60000) : Promise.resolve(""),
+        wantCh ? fetchUpstreamPath("categories.txt", 60000) : Promise.resolve("")
       ]);
       const [evStr, hlStr, chStr] = await Promise.all([
         decryptPlayzPayload(evRaw),
         wantHl ? decryptPlayzPayload(hlRaw) : Promise.resolve("[]"),
         wantCh ? decryptPlayzPayload(chRaw) : Promise.resolve("[]")
       ]);
-      const rawEvents = evStr ? JSON.parse(evStr) : [];
-      const rawHighlights = hlStr ? JSON.parse(hlStr) : [];
-      const rawChannels = chStr ? JSON.parse(chStr) : [];
+      const rawEvents = safeJsonParse(evStr, []);
+      const rawHighlights = safeJsonParse(hlStr, []);
+      const rawChannels = safeJsonParse(chStr, []);
 
       const nowMs = Date.now();
-      const parsed = rawEvents
+      const parsed = (Array.isArray(rawEvents) ? rawEvents : [])
         .map((w, idx) => {
-          const ev = w.event ? JSON.parse(w.event) : w;
-          if (ev.visible === false) return null;
-          const startMs = parseUtcEpoch(ev.date, ev.time);
-          const evName = `${ev.eventName || ""} ${ev.category || ""}`.toLowerCase();
+          const ev = w && w.event ? safeJsonParse(w.event, null) : w;
+          if (!ev || ev.visible === false) return null;
+          const eventName = cleanStr(ev.eventName) || cleanStr(ev.category) || "Live Match";
+          let teamA = cleanStr(ev.teamAName);
+          let teamB = cleanStr(ev.teamBName);
+          if (!teamA && !teamB && /\s+vs\s+/i.test(eventName)) {
+            const parts = eventName.split(/\s+vs\s+/i);
+            teamA = cleanStr(parts[0]);
+            teamB = cleanStr(parts[1]);
+          }
+          if (!teamA && !teamB && /\blinks?\b/i.test(eventName)) return null;
+
+          const dateStr = cleanStr(ev.date);
+          const timeStr = cleanStr(ev.time) || "00:00:00";
+          const endDateStr = cleanStr(ev.end_date);
+          const endTimeStr = cleanStr(ev.end_time);
+          const startMs = dateStr ? parseUtcEpoch(dateStr, timeStr) : 0;
+          const evName = `${eventName} ${cleanStr(ev.category)}`.toLowerCase();
           const isCricket = evName.includes("cricket") || evName.includes("ipl") || evName.includes("psl") || evName.includes("bpl") || evName.includes("bbl") || evName.includes("big bash") || evName.includes("asia cup") || evName.includes("odi") || evName.includes("test");
           const isShortCricket = isCricket && /t10|t20|ipl|psl|bpl|big bash|bbl|cpl|lpl|sa20|ilt20|hundred|blast/i.test(evName);
           const defaultDurMs = isCricket
             ? (evName.includes("t10") ? 210 : isShortCricket ? 360 : 600) * 60000
             : 240 * 60000;
-          const durMs = Math.max((ev.duration || 0) * 60000, defaultDurMs);
-          const parsedEndMs = (ev.end_date && ev.end_time) ? parseUtcEpoch(ev.end_date, ev.end_time) : 0;
+          const durMs = Math.max((Number(ev.duration) || 0) * 60000, defaultDurMs);
+          const parsedEndMs = (endDateStr && endTimeStr) ? parseUtcEpoch(endDateStr, endTimeStr) : 0;
           const endMs = startMs > 0 ? Math.max(parsedEndMs || 0, startMs + durMs) : (parsedEndMs || 0);
           const liveStartMs = startMs > 1800000 ? startMs - 1800000 : startMs;
           const status = startMs > 0 && nowMs >= liveStartMs && nowMs <= endMs
@@ -962,7 +1430,7 @@ export default {
             : endMs > 0 && nowMs > endMs
             ? "Finish"
             : "Live";
-          return { idx, ev, startMs, endMs, status };
+          return { idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr: cleanStr(ev.links) };
         })
         .filter(Boolean);
 
@@ -970,8 +1438,8 @@ export default {
       const kw = (lic.matchFilter || "").trim().toLowerCase();
       if (kw) {
         const tokens = kw.split(/[\s,+]+/).filter(Boolean);
-        const matched = parsed.filter(({ ev }) => {
-          const hay = `${ev.eventName || ""} ${ev.category || ""} ${ev.teamAName || ""} ${ev.teamBName || ""}`.toLowerCase();
+        const matched = parsed.filter(({ eventName, ev, teamA, teamB }) => {
+          const hay = `${eventName} ${cleanStr(ev.category)} ${teamA} ${teamB}`.toLowerCase();
           return tokens.every((t) => hay.includes(t));
         });
         matched.sort((a, b) => {
@@ -992,61 +1460,83 @@ export default {
           ...targetList.filter((x) => x.status === "Upcoming")
         ];
         for (const item of activeFirst) {
-          if (item.ev.links && toResolveSet.size < 36) {
+          if (item.linksPtr && toResolveSet.size < 36) {
             toResolveSet.add(item.idx);
           }
         }
       }
+      const tokenBudget = { rem: Math.max(0, 44 - 3 - toResolveSet.size) };
 
       let liveCount = 0;
       let upcomingCount = 0;
       let finishCount = 0;
 
       const formattedEvents = await Promise.all(
-        targetList.map(async ({ idx, ev, startMs, endMs, status }) => {
+        targetList.map(async ({ idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
           if (status === "Live") liveCount++;
           else if (status === "Upcoming") upcomingCount++;
           else finishCount++;
 
           let channelsData = [];
-          if (toResolveSet.has(idx)) {
+          if (toResolveSet.has(idx) && linksPtr) {
             try {
-              const sRaw = await fetchUpstreamPath(ev.links);
+              const sRaw = await fetchUpstreamPath(linksPtr, 45000);
               const sDec = await decryptPlayzPayload(sRaw);
-              if (sDec) {
-                const arr = JSON.parse(sDec);
-                channelsData = arr.map((item, sIdx) => {
-                  const obj = (typeof item.link === "string" && item.link.trim().startsWith("{"))
-                    ? JSON.parse(item.link)
-                    : item;
-                  const fullLink = (obj.link || "").trim();
-                  return {
-                    title: obj.name || obj.title || `Server ${sIdx + 1}`,
-                    link: fullLink.split("|")[0],
-                    logo: obj.logo || "",
-                    type: typeof obj.scheme === "number" ? obj.scheme : (fullLink.includes(".mpd") ? 0 : 1),
-                    api: obj.api || obj.drmLicense || "",
-                    tokenApi: obj.tokenApi || ""
-                  };
-                });
+              const arr = safeJsonParse(sDec, []);
+              if (Array.isArray(arr)) {
+                const resolvedList = await Promise.all(
+                  arr.map(async (item, sIdx) => {
+                    let obj = item;
+                    if (item && typeof item.link === "string" && item.link.trim().startsWith("{")) {
+                      obj = safeJsonParse(item.link, item);
+                    } else if (item && typeof item.channel === "string" && item.channel.trim().startsWith("{")) {
+                      obj = safeJsonParse(item.channel, item);
+                    }
+                    if (!obj || obj.visible === false) return null;
+                    let parsedStream = parsePipeLinkAndHeaders(obj.link, obj);
+                    const hasValidHttp = /^https?:\/\//i.test(parsedStream.cleanUrl);
+                    if (!hasValidHttp && obj.tokenApi) {
+                      const resolvedTok = await resolveTokenApiStream(obj.tokenApi, tokenBudget);
+                      if (resolvedTok) {
+                        parsedStream = parsePipeLinkAndHeaders(resolvedTok, obj);
+                      }
+                    }
+                    if (!/^https?:\/\//i.test(parsedStream.cleanUrl)) return null;
+                    const entry = {
+                      title: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
+                      link: parsedStream.cleanUrl,
+                      logo: cleanHttpsUrl(obj.logo),
+                      type: typeof obj.scheme === "number" ? obj.scheme : (parsedStream.cleanUrl.includes(".mpd") ? 0 : 1),
+                      api: cleanStr(obj.api) || cleanStr(obj.drmLicense),
+                      tokenApi: ""
+                    };
+                    if (Object.keys(parsedStream.headers).length > 0) {
+                      entry.headers = parsedStream.headers;
+                      entry.stream_url = parsedStream.streamUrl;
+                    }
+                    return entry;
+                  })
+                );
+                channelsData = resolvedList.filter(Boolean);
               }
             } catch (_) {}
           }
 
+          const eventImg = cleanHttpsUrl(ev.eventLogo);
           return {
             id: idx + 1,
-            title: ev.eventName || "Live Match",
-            image: (ev.eventLogo || "").replace("http://", "https://"),
-            cat: ev.category || "Sports",
+            title: eventName,
+            image: eventImg,
+            cat: cleanStr(ev.category) || "Sports",
             eventInfo: {
-              teamA: ev.teamAName || "",
-              teamB: ev.teamBName || "",
-              teamAFlag: (ev.teamAFlag || "").replace("http://", "https://"),
-              teamBFlag: (ev.teamBFlag || "").replace("http://", "https://"),
-              eventName: ev.eventName || "",
+              teamA,
+              teamB,
+              teamAFlag: cleanHttpsUrl(ev.teamAFlag) || eventImg,
+              teamBFlag: cleanHttpsUrl(ev.teamBFlag) || eventImg,
+              eventName,
               isHot: status === "Live" ? "1" : "0",
               Status: status,
-              startTime: startMs ? fmtUtc(startMs) : `${ev.date || ""} ${ev.time || ""}`,
+              startTime: startMs ? fmtUtc(startMs) : `${dateStr} ${timeStr}`.trim(),
               endTime: endMs ? fmtUtc(endMs) : ""
             },
             channels_data: channelsData
@@ -1054,12 +1544,50 @@ export default {
         })
       );
 
+      const cleanHighlights = wantHl
+        ? (Array.isArray(rawHighlights) ? rawHighlights : [])
+            .map((w, idx) => {
+              const h = w && w.highlight ? safeJsonParse(w.highlight, null) : w;
+              if (!h || h.visible === false) return null;
+              const img = cleanHttpsUrl(h.eventLogo);
+              return {
+                id: idx + 1,
+                title: cleanStr(h.eventName) || "Highlight",
+                image: img,
+                cat: cleanStr(h.category) || "Sports",
+                teamA: cleanStr(h.teamAName),
+                teamB: cleanStr(h.teamBName),
+                teamAFlag: cleanHttpsUrl(h.teamAFlag) || img,
+                teamBFlag: cleanHttpsUrl(h.teamBFlag) || img,
+                teamAGoals: cleanStr(h.teamAGoals),
+                teamBGoals: cleanStr(h.teamBGoals),
+                date: cleanStr(h.date)
+              };
+            })
+            .filter(Boolean)
+        : [];
+
+      const cleanChannels = wantCh
+        ? (Array.isArray(rawChannels) ? rawChannels : [])
+            .map((w, idx) => {
+              const c = w && w.cat ? safeJsonParse(w.cat, null) : w;
+              if (!c || c.visible === false) return null;
+              return {
+                id: idx + 1,
+                name: cleanDisplayBrand(c.name) || "Channel",
+                logo: cleanHttpsUrl(c.logo),
+                type: cleanStr(c.type) || "live"
+              };
+            })
+            .filter(Boolean)
+        : [];
+
       const updatedStr = fmtUtc(nowMs);
       return jsonResponse({
         NAME: `${lic.clientAppTitle || "PlayLive"} API (Live)`,
         USERNAME: lic.username || lic.clientName,
         PLAN: lic.planName || "30 Days Plan",
-        EXPIRES_AT: lic.expiresAtEpochMs ? new Date(lic.expiresAtEpochMs).toISOString() : "Lifetime",
+        EXPIRES_AT: lic.expiresAtEpochMs ? new Date(lic.expiresAtEpochMs).toISOString() : "Unlimited",
         DAYS_REMAINING: daysRemaining,
         "Last update time": updatedStr,
         LastUpdateTime: updatedStr,
@@ -1067,35 +1595,16 @@ export default {
         Upcoming: String(upcomingCount).padStart(2, "0"),
         Finish: String(finishCount).padStart(2, "0"),
         events: formattedEvents,
-        highlights: rawHighlights,
-        channels: rawChannels
+        highlights: cleanHighlights,
+        channels: cleanChannels
       });
     }
 
-    if (url.pathname === "/v1/events") {
-      const raw = await fetchUpstreamPath("events.txt");
-      const dec = await decryptPlayzPayload(raw);
-      return new Response(dec || "[]", { status: 200, headers: CORS_HEADERS });
-    }
-
-    if (url.pathname === "/v1/highlights") {
-      const raw = await fetchUpstreamPath("highlights.txt");
-      const dec = await decryptPlayzPayload(raw);
-      return new Response(dec || "[]", { status: 200, headers: CORS_HEADERS });
-    }
-
-    if (url.pathname === "/v1/channels") {
-      const raw = await fetchUpstreamPath("Categories.txt");
-      const dec = await decryptPlayzPayload(raw);
-      return new Response(dec || "[]", { status: 200, headers: CORS_HEADERS });
-    }
-
-    if (url.pathname === "/v1/streams") {
-      const ptr = (url.searchParams.get("ptr") || "").replace(/^\/+/, "");
-      if (!ptr) return jsonResponse({ status: "error", message: "Missing ptr parameter" }, 400);
-      const raw = await fetchUpstreamPath(ptr);
-      const dec = await decryptPlayzPayload(raw);
-      return new Response(dec || "[]", { status: 200, headers: CORS_HEADERS });
+    if (url.pathname === "/v1/events" || url.pathname === "/v1/highlights" || url.pathname === "/v1/channels") {
+      return jsonResponse({
+        status: "ok",
+        message: "Use /api/v1/user.json?username=" + encodeURIComponent(lic.username || lic.clientName)
+      });
     }
 
     return jsonResponse({ status: "error", message: "Unknown endpoint" }, 404);

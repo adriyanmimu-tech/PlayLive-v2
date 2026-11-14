@@ -261,7 +261,7 @@ async function fetchLiveDataset(nowMs) {
   const [evRaw, hlRaw, chRaw] = await Promise.all([
     fetchUpstream("events.txt"),
     fetchUpstream("highlights.txt"),
-    fetchUpstream("Categories.txt")
+    fetchUpstream("categories.txt")
   ]);
   const rawEvents = JSON.parse(decryptPlayzPayload(evRaw));
   const rawHighlights = JSON.parse(decryptPlayzPayload(hlRaw));
