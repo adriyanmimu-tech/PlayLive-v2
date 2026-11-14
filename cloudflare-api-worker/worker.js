@@ -387,10 +387,64 @@ function decodeSpShiftedUrl(rawInput) {
   return "";
 }
 
+function decodePercentStreamUrl(raw) {
+  const s = cleanStr(raw);
+  if (!s) return "";
+  const pipeIdx = s.indexOf("|");
+  let base = (pipeIdx >= 0 ? s.slice(0, pipeIdx) : s).trim().replace(/\?$/, "");
+  const rest = pipeIdx >= 0 ? s.slice(pipeIdx + 1).trim() : "";
+  if (base.startsWith("http%3A") || base.startsWith("https%3A")) {
+    try {
+      base = decodeURIComponent(base).trim().replace(/\?$/, "");
+    } catch (_) {}
+  }
+  return rest && base ? `${base}|${rest}` : base;
+}
+
+function isDeadOrPlaceholderUrl(rawUrl) {
+  const clean = cleanStr(rawUrl).split("|")[0].trim().toLowerCase();
+  if (!clean || (!clean.startsWith("http://") && !clean.startsWith("https://"))) return true;
+  return (
+    clean === "http://no.link" ||
+    clean === "https://no.link" ||
+    clean.startsWith("http://no.link/") ||
+    clean.startsWith("https://no.link/") ||
+    clean === "http://error" ||
+    clean === "https://error" ||
+    clean.includes("://error.m3u8") ||
+    clean.endsWith(".txt") ||
+    clean.includes("workers.dev/?q=")
+  );
+}
+
+function isEmbedOrWorkerPage(rawUrl) {
+  const clean = cleanStr(rawUrl).split("|")[0].trim().toLowerCase();
+  if (!clean.startsWith("http://") && !clean.startsWith("https://")) return false;
+  if (clean.includes(".m3u8") || clean.includes(".mpd") || clean.includes(".mp4") || clean.includes(".ts")) {
+    return false;
+  }
+  return (
+    clean.includes("workers.dev") ||
+    clean.includes("soccerfull.") ||
+    clean.includes("/play/") ||
+    clean.includes("/embed/") ||
+    clean.includes("player.")
+  );
+}
+
+function parseTokenApiObj(tokenApiRaw) {
+  if (!tokenApiRaw) return null;
+  if (typeof tokenApiRaw === "object") return tokenApiRaw;
+  if (typeof tokenApiRaw === "string") {
+    const trimmed = tokenApiRaw.trim();
+    if (trimmed.startsWith("{")) return safeJsonParse(trimmed, null);
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return { api: trimmed };
+  }
+  return null;
+}
+
 async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
-  const tObj = typeof tokenApiRaw === "string"
-    ? safeJsonParse(tokenApiRaw.trim(), null)
-    : (tokenApiRaw && typeof tokenApiRaw === "object" ? tokenApiRaw : null);
+  const tObj = parseTokenApiObj(tokenApiRaw);
   if (!tObj) return "";
   const endpoint = cleanStr(tObj.api || tObj.url).split("|")[0].replace(/\?$/, "");
   if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) return "";
@@ -404,43 +458,49 @@ async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
   try {
     const originMatch = endpoint.match(/^(https?:\/\/[^/]+)/i);
     const hdrs = {
-      "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+      "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+      "Accept": "*/*"
     };
-    if (originMatch) hdrs["Referer"] = originMatch[1] + "/";
-    const r = await fetch(endpoint, { headers: hdrs, cf: { cacheTtl: 40, cacheEverything: true } });
+    if (originMatch) {
+      hdrs["Referer"] = originMatch[1] + "/";
+      hdrs["Origin"] = originMatch[1];
+    }
+    const r = await fetch(endpoint, { headers: hdrs });
     if (!r.ok) return "";
     const ctype = (r.headers.get("content-type") || "").toLowerCase();
     if (ctype.includes("mpegurl") || ctype.includes("video/") || ctype.includes("dash+xml")) {
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 45000 });
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 10000 });
       return endpoint;
     }
     const body = (await r.text()).trim();
     if (!body) return "";
     if (body.startsWith("#EXTM3U")) {
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 45000 });
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: endpoint, exp: Date.now() + 10000 });
       return endpoint;
     }
     const ytMatch = body.match(/"hlsManifestUrl"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/i);
     if (ytMatch && ytMatch[1]) {
       const resolved = ytMatch[1].replace(/\\\//g, "/").replace(/\\u0026/g, "&");
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 45000 });
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 10000 });
       return resolved;
     }
     if (body.startsWith("{")) {
       const j = safeJsonParse(body, {});
       const linkKey = cleanStr(tObj.link_key) || "playback_url";
       const rawPlay = cleanStr(j[linkKey] || j.playback_url || j.url || j.file || j.stream);
-      const resolved = String(tObj.type || "").toLowerCase() === "sp" ? (decodeSpShiftedUrl(rawPlay) || rawPlay) : rawPlay;
+      const resolved = String(tObj.type || "").toLowerCase() === "sp"
+        ? (decodeSpShiftedUrl(rawPlay) || decodePercentStreamUrl(rawPlay))
+        : decodePercentStreamUrl(rawPlay);
       if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
-        UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 45000 });
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 10000 });
         return resolved;
       }
     }
     const clappr = body.match(/return\s*\(\s*\[([^\]]+)\]\s*\)\.join\s*\(\s*["']{2}\s*\)/i);
     if (clappr && clappr[1]) {
-      const joined = clappr[1].replace(/["',\s\\]/g, "").replace(/\\\//g, "/");
+      const joined = decodePercentStreamUrl(clappr[1].replace(/["',\s\\]/g, "").replace(/\\\//g, "/"));
       if (joined.startsWith("http://") || joined.startsWith("https://")) {
-        UPSTREAM_MEM_CACHE.set(cacheKey, { text: joined, exp: Date.now() + 45000 });
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: joined, exp: Date.now() + 10000 });
         return joined;
       }
     }
@@ -448,8 +508,9 @@ async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
     const emb = unesc.match(/(?:m3u8Url|videoUrl|streamUrl|hlsUrl|file|source|src)\s*[:=]\s*["'](https?:\/\/[^"'\s<>]+)["']/i)
       || unesc.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|mpd)[^\s"'<>]*)/i);
     if (emb && emb[1]) {
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: emb[1].trim(), exp: Date.now() + 45000 });
-      return emb[1].trim();
+      const fin = decodePercentStreamUrl(emb[1].trim());
+      UPSTREAM_MEM_CACHE.set(cacheKey, { text: fin, exp: Date.now() + 10000 });
+      return fin;
     }
   } catch (_) {}
   return "";
@@ -2115,7 +2176,7 @@ export default {
           ...soonUpcoming
         ];
         for (const item of activeFirst) {
-          if (item.linksPtr && toResolveSet.size < 36) {
+          if (item.linksPtr && toResolveSet.size < 22) {
             toResolveSet.add(item.idx);
           }
         }
@@ -2136,8 +2197,15 @@ export default {
       let upcomingCount = 0;
       let finishCount = 0;
 
-      const formattedEvents = await Promise.all(
-        targetList.map(async ({ idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
+      // Resolve Live matches first so tokenBudget is never exhausted by far-future/finished items
+      const orderedQueue = [
+        ...targetList.filter((x) => x.status === "Live"),
+        ...targetList.filter((x) => x.status === "Upcoming"),
+        ...targetList.filter((x) => x.status !== "Live" && x.status !== "Upcoming")
+      ];
+      const formattedByIdx = new Map();
+      await Promise.all(
+        orderedQueue.map(async ({ idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
           if (status === "Live") liveCount++;
           else if (status === "Upcoming") upcomingCount++;
           else finishCount++;
@@ -2145,7 +2213,7 @@ export default {
           let channelsData = [];
           if (toResolveSet.has(idx) && linksPtr) {
             try {
-              const sRaw = await fetchUpstreamPath(linksPtr, 45000);
+              const sRaw = await fetchUpstreamPath(linksPtr, 15000);
               const sDec = await decryptPlayzPayload(sRaw);
               const arr = safeJsonParse(sDec, []);
               if (Array.isArray(arr)) {
@@ -2159,14 +2227,36 @@ export default {
                     }
                     if (!obj || obj.visible === false) return null;
                     let parsedStream = parsePipeLinkAndHeaders(obj.link, obj);
-                    const hasValidHttp = /^https?:\/\//i.test(parsedStream.cleanUrl);
-                    if (!hasValidHttp && obj.tokenApi) {
-                      const resolvedTok = await resolveTokenApiStream(obj.tokenApi, tokenBudget);
-                      if (resolvedTok) {
+                    const tObj = parseTokenApiObj(obj.tokenApi);
+                    const hasValidHttp = !isDeadOrPlaceholderUrl(parsedStream.cleanUrl);
+                    const tokenType = cleanStr(tObj && tObj.type);
+                    const hasExpiringQuery = /[?&](?:token|hdnea|exp|expires|auth)=/i.test(parsedStream.cleanUrl);
+                    let embedOriginSource = "";
+
+                    if (tObj && (!hasValidHttp || tokenType || hasExpiringQuery)) {
+                      const tokEndpoint = cleanStr(tObj.api || tObj.url);
+                      const resolvedTok = await resolveTokenApiStream(tObj, tokenBudget);
+                      if (resolvedTok && !isDeadOrPlaceholderUrl(resolvedTok)) {
                         parsedStream = parsePipeLinkAndHeaders(resolvedTok, obj);
+                        embedOriginSource = tokEndpoint;
+                      }
+                    } else if (hasValidHttp && isEmbedOrWorkerPage(parsedStream.cleanUrl)) {
+                      const pageUrl = parsedStream.cleanUrl;
+                      const resolvedEmbed = await resolveTokenApiStream({ api: pageUrl }, tokenBudget);
+                      if (resolvedEmbed && !isDeadOrPlaceholderUrl(resolvedEmbed)) {
+                        parsedStream = parsePipeLinkAndHeaders(resolvedEmbed, obj);
+                        embedOriginSource = pageUrl;
                       }
                     }
-                    if (!/^https?:\/\//i.test(parsedStream.cleanUrl)) return null;
+
+                    if (isDeadOrPlaceholderUrl(parsedStream.cleanUrl)) return null;
+                    if (embedOriginSource) {
+                      const om = embedOriginSource.match(/^(https?:\/\/[^/]+)/i);
+                      if (om && om[1]) {
+                        if (!parsedStream.headers["Referer"]) parsedStream.headers["Referer"] = om[1] + "/";
+                        if (!parsedStream.headers["Origin"]) parsedStream.headers["Origin"] = om[1];
+                      }
+                    }
 
                     const rawDrm = cleanStr(obj.api) || cleanStr(obj.drmLicense);
                     if (useMaskedProxy) {
@@ -2208,6 +2298,10 @@ export default {
                       if (Object.keys(parsedStream.headers).length > 0) {
                         entry.headers = parsedStream.headers;
                         entry.stream_url = parsedStream.streamUrl;
+                        if (parsedStream.headers["User-Agent"]) entry.userAgent = parsedStream.headers["User-Agent"];
+                        if (parsedStream.headers["Referer"]) entry.referer = parsedStream.headers["Referer"];
+                        if (parsedStream.headers["Origin"]) entry.origin = parsedStream.headers["Origin"];
+                        if (parsedStream.headers["Cookie"]) entry.cookie = parsedStream.headers["Cookie"];
                       }
                       return entry;
                     }
@@ -2219,7 +2313,7 @@ export default {
           }
 
           const eventImg = cleanHttpsUrl(ev.eventLogo);
-          return {
+          formattedByIdx.set(idx, {
             id: idx + 1,
             title: eventName,
             image: eventImg,
@@ -2236,9 +2330,10 @@ export default {
               endTime: endMs ? fmtUtc(endMs) : ""
             },
             channels_data: channelsData
-          };
+          });
         })
       );
+      const formattedEvents = targetList.map((item) => formattedByIdx.get(item.idx)).filter(Boolean);
 
       const cleanHighlights = wantHl
         ? (Array.isArray(rawHighlights) ? rawHighlights : [])
