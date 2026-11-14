@@ -17,14 +17,12 @@
 const FIRESTORE_PROJECT_ID = "gen-lang-client-0906457422";
 const FIRESTORE_DB_ID = "ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7";
 
-// Obfuscated Upstream & AES-128-CBC Vault (Never exposed to buyers)
-const MASTER_MASK = [0x7A, 0x3C, 0x9E, 0x51, 0xA4, 0x19, 0xE7, 0x62, 0x4D, 0x8B, 0xC3, 0x2F, 0x58, 0x14, 0xB6, 0xDF];
+// Obfuscated Upstream & AES-128-CBC Vault (Synced with SecurityVault.kt)
+const MASTER_MASK = [0x5A, 0x3C, 0x7E, 0x19, 0xA4, 0x6B, 0xD2, 0x8F, 0x41, 0xE7, 0x23, 0x9C, 0x55, 0xB8, 0x12, 0x77];
 function decodeVaultBytes(enc) {
   const out = new Uint8Array(enc.length);
   for (let i = 0; i < enc.length; i++) {
-    const m1 = MASTER_MASK[i & 0x0F];
-    const m2 = ((i * 37) ^ 0x5A) & 0xFF;
-    out[i] = (enc[i] ^ m1 ^ m2) & 0xFF;
+    out[i] = (enc[i] ^ MASTER_MASK[i % MASTER_MASK.length] ^ ((i * 7) & 0xFF)) & 0xFF;
   }
   return out;
 }
@@ -32,11 +30,15 @@ function decodeVaultStr(enc) {
   return new TextDecoder("utf-8").decode(decodeVaultBytes(enc));
 }
 
-const UPSTREAM_DIRECT = decodeVaultStr([72, 55, 250, 20, 25, 192, 76, 20, 79, 253, 137, 128, 218, 214, 144, 193, 30, 118, 112, 199, 114, 37, 227, 68]);
-const PX_KEY_BYTES = decodeVaultBytes([35, 29, 246, 50, 200, 33, 150, 89, 126, 253, 241, 127, 36, 21, 196, 179]);
-const PX_IV_BYTES = decodeVaultBytes([71, 35, 181, 51, 238, 113, 150, 112, 25, 184, 212, 41, 121, 110, 251, 161]);
-const SUB_AES_KEY_BYTES = decodeVaultBytes([2, 2, 149, 53, 196, 22, 148, 86, 123, 255, 241, 102, 55, 58, 200, 143]);
-const SUB_AES_IV_BYTES = decodeVaultBytes([20, 48, 226, 98, 216, 48, 177, 112, 112, 238, 200, 108, 108, 92, 199, 173]);
+const UPSTREAM_DIRECT = decodeVaultStr([50, 79, 4, 124, 203, 114, 215, 145, 9, 185, 7, 179, 101, 154, 10, 113, 68, 46, 46, 239, 64, 151, 56, 1]);
+const PX_KEY_BYTES = decodeVaultBytes([57, 65, 65, 56, 234, 27, 140, 213, 55, 232, 84, 129, 87, 166, 69, 105]);
+const PX_IV_BYTES = decodeVaultBytes([13, 111, 28, 73, 206, 43, 147, 218, 75, 141, 55, 229, 48, 144, 20, 117]);
+const SUB_AES_KEY_BYTES = decodeVaultBytes([56, 20, 65, 102, 213, 36, 205, 208, 18, 236, 29, 228, 106, 212, 0, 80]);
+const SUB_AES_IV_BYTES = decodeVaultBytes([107, 15, 30, 65, 211, 112, 149, 240, 76, 147, 9, 228, 74, 175, 71, 114]);
+const SUB_AES_KEY2_BYTES = decodeVaultBytes([55, 14, 59, 96, 141, 38, 147, 138, 1, 147, 84, 186, 79, 212, 0, 80]);
+const SUB_AES_IV2_BYTES = decodeVaultBytes([49, 14, 59, 56, 214, 5, 192, 211, 50, 180, 43, 157, 54, 143, 65, 43]);
+const SUB_SRC = decodeVaultStr([60, 125, 23, 75, 210, 2, 147, 245, 24, 153, 21, 129, 99, 161, 29, 83, 69, 4, 122, 198, 77, 189, 38, 96, 138, 11, 241, 101, 227, 33, 177, 255, 206, 143, 230, 186, 45, 61, 160, 198, 49, 176, 108, 248, 22, 212, 41, 103, 102, 39, 83, 47]);
+const SUB_DST = decodeVaultStr([59, 122, 18, 78, 219, 11, 156, 250, 28, 157, 3, 151, 102, 164, 24, 86, 67, 2, 106, 214, 67, 179, 36, 98, 132, 5, 251, 111, 254, 60, 176, 254, 203, 138, 226, 190, 43, 59, 172, 202, 44, 173, 115, 231, 22, 212, 40, 102, 115, 50, 90, 38]);
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -67,7 +69,6 @@ async function decryptPlayzPayload(rawText) {
   if (!cleaned) return null;
   if (cleaned.startsWith("[") || cleaned.startsWith("{")) return cleaned;
 
-  // Path 1: Px swap + reverse + Base64 + AES-128-CBC
   try {
     const b1 = base64ToBytes(cleaned);
     for (let i = 0; i < b1.length - 1; i += 2) {
@@ -81,17 +82,42 @@ async function decryptPlayzPayload(rawText) {
     if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
   } catch (_) {}
 
-  // Path 2: Substitution + Double/Single Base64 + SUB_AES_KEY
   try {
-    const b1 = base64ToBytes(cleaned);
-    const decoded = new TextDecoder().decode(b1).trim();
-    let res = "";
-    try {
-      res = await aesCbcDecrypt(base64ToBytes(decoded), SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES);
-    } catch (_) {
-      res = await aesCbcDecrypt(b1, SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES);
+    let sub = "";
+    for (const ch of cleaned) {
+      const idx = SUB_SRC.indexOf(ch);
+      sub += idx >= 0 ? SUB_DST[idx] : ch;
     }
-    if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
+    const b1 = base64ToBytes(sub);
+    const directStr = new TextDecoder().decode(b1).trim();
+    if (directStr.startsWith("[") || directStr.startsWith("{")) return directStr;
+    const candidates = [];
+    try {
+      const d2 = base64ToBytes(directStr);
+      if (d2.length && d2.length % 16 === 0) candidates.push(d2);
+    } catch (_) {}
+    if (b1.length && b1.length % 16 === 0) candidates.push(b1);
+    const pairs = [[SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES], [SUB_AES_KEY2_BYTES, SUB_AES_IV2_BYTES], [PX_KEY_BYTES, PX_IV_BYTES]];
+    for (const cb of candidates) {
+      for (const [k, iv] of pairs) {
+        try {
+          const res = await aesCbcDecrypt(cb, k, iv);
+          if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+
+  try {
+    const rawCb = base64ToBytes(cleaned);
+    if (rawCb.length && rawCb.length % 16 === 0) {
+      for (const [k, iv] of [[SUB_AES_KEY2_BYTES, SUB_AES_IV2_BYTES], [SUB_AES_KEY_BYTES, SUB_AES_IV_BYTES], [PX_KEY_BYTES, PX_IV_BYTES]]) {
+        try {
+          const res = await aesCbcDecrypt(rawCb, k, iv);
+          if (res && (res.startsWith("[") || res.startsWith("{"))) return res;
+        } catch (_) {}
+      }
+    }
   } catch (_) {}
 
   return null;
@@ -324,26 +350,29 @@ export default {
                     : item;
                   const fullLink = (obj.link || "").trim();
                   return {
-                    title: obj.name || `Server ${sIdx + 1}`,
+                    title: obj.name || obj.title || `Server ${sIdx + 1}`,
                     link: fullLink.split("|")[0],
-                    rawLink: fullLink,
-                    logo: "",
-                    type: fullLink.includes(".mpd") ? 0 : 1,
-                    api: obj.drmLicense || "",
-                    tokenApi: ""
+                    logo: obj.logo || "",
+                    type: typeof obj.scheme === "number" ? obj.scheme : (fullLink.includes(".mpd") ? 0 : 1),
+                    api: obj.api || obj.drmLicense || "",
+                    tokenApi: obj.tokenApi || ""
                   };
                 });
               }
             } catch (_) {}
           }
 
+          const fmtUtc = (ms) => {
+            if (!ms) return "";
+            const d = new Date(ms);
+            const p = (n) => String(n).padStart(2, "0");
+            return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000`;
+          };
           return {
             id: idx + 1,
             title: ev.eventName || "Live Match",
             image: (ev.eventLogo || "").replace("http://", "https://"),
             cat: ev.category || "Sports",
-            linksPtr: ev.links || "",
-            linkNames: ev.link_names || [],
             eventInfo: {
               teamA: ev.teamAName || "",
               teamB: ev.teamBName || "",
@@ -352,8 +381,8 @@ export default {
               eventName: ev.eventName || "",
               isHot: status === "Live" ? "1" : "0",
               Status: status,
-              startTime: startMs ? new Date(startMs).toISOString() : `${ev.date || ""} ${ev.time || ""}`,
-              endTime: endMs ? new Date(endMs).toISOString() : ""
+              startTime: startMs ? fmtUtc(startMs) : `${ev.date || ""} ${ev.time || ""}`,
+              endTime: endMs ? fmtUtc(endMs) : ""
             },
             channels_data: channelsData
           };

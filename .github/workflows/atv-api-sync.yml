@@ -1,0 +1,75 @@
+name: ATV 30-Day API (GitHub Pages)
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "api-clients/atv-config.json"
+      - "scripts/sync-atv-api.mjs"
+      - ".github/workflows/atv-api-sync.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Client ATV Control (Keep current / Suspend OFF / Activate ON / +30 Days)"
+        required: true
+        default: "KEEP"
+        type: choice
+        options:
+          - KEEP
+          - SUSPEND
+          - ACTIVATE
+          - RENEW_30_DAYS
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "atv-api-pages"
+  cancel-in-progress: true
+
+jobs:
+  build_and_publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Generate Live ATV 30-Day API JSON
+        env:
+          ATV_ACTION: ${{ github.event.inputs.action || 'KEEP' }}
+        run: node scripts/sync-atv-api.mjs
+
+      - name: Save Toggle State if Changed (ON / OFF / Renew)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action != 'KEEP'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add api-clients/atv-config.json
+          git diff --staged --quiet || git commit -m "Update ATV API status: ${{ github.event.inputs.action }}"
+          git push
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
