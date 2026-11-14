@@ -854,7 +854,7 @@
           </div>
           <div class="form-group" style="grid-column: 1 / -1;">
             <label>Your Cloudflare Worker API Gateway URL (Included when copying ?username= API URL)</label>
-            <input id="api_gateway_base" value="https://masfi-tanha.adriyanmimu.workers.dev" placeholder="https://masfi-tanha.adriyanmimu.workers.dev" />
+            <input id="api_gateway_base" value="https://ac9playlive-api.alaminmezo36.workers.dev" placeholder="https://ac9playlive-api.alaminmezo36.workers.dev" />
           </div>
         </div>
 
@@ -2461,7 +2461,7 @@
       document.getElementById("api_client_name").value = "";
       const uEl = document.getElementById("api_client_username");
       if (uEl) { uEl.value = ""; delete uEl.dataset.edited; }
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
       alert(`✓ Buyer License Created & Activated!\n\nUsername: ${username}\nAPI Key: ${apiKey}\nPlan: ${planName}\n\nAPI Endpoint:\n${gw}/api/v1/user?username=${username}`);
     };
 
@@ -2514,7 +2514,7 @@
     window.copyUserEndpointUrl = (apiKey) => {
       const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, username: "ATV" };
       const uname = existing.username || "ATV";
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
       const url = `${gw}/api/v1/user?username=${uname}`;
       navigator.clipboard?.writeText(url);
       alert(`✓ Copied Client User API URL:\n${url}`);
@@ -2523,7 +2523,7 @@
     window.copyBuyerSetupPack = (apiKey) => {
       const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, clientName: "Buyer", username: "ATV" };
       const uname = existing.username || "ATV";
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
       const pack = [
         `=== PLAYLIVE COMMERCIAL SPORTS STREAMING API ===`,
         `Client: ${existing.clientName || "VIP Buyer"}`,
