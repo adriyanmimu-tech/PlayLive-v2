@@ -463,7 +463,7 @@ const BUILTIN_CLIENTS = {
     clientName: "ATV",
     clientAppTitle: "ATV Sports",
     allowedPackage: "*",
-    accessMode: "SEALED",
+    accessMode: "NORMAL",
     planName: "30 Days Plan",
     pricePaid: 0,
     status: "SUSPENDED",
@@ -478,7 +478,7 @@ const BUILTIN_CLIENTS = {
     clientName: "Trial Client 1",
     clientAppTitle: "PlayLive 1-Match Trial",
     allowedPackage: "*",
-    accessMode: "SEALED",
+    accessMode: "NORMAL",
     planName: "24 Hours Single-Match Trial",
     pricePaid: 0,
     status: "ACTIVE",
@@ -495,7 +495,7 @@ const BUILTIN_CLIENTS = {
     clientName: "Cricket Trial Client",
     clientAppTitle: "PlayLive Cricket Trial",
     allowedPackage: "*",
-    accessMode: "SEALED",
+    accessMode: "NORMAL",
     planName: "24 Hours Cricket 1-Match Trial",
     pricePaid: 0,
     status: "ACTIVE",
@@ -690,6 +690,13 @@ async function getTgPending(env) {
   return parsed;
 }
 
+function resolveEffectiveAccessMode(c) {
+  const raw = String((c && c.accessMode) || "NORMAL").toUpperCase();
+  if (raw === "MASKED_PROXY") return "MASKED_PROXY";
+  if (raw === "SEALED" && c && c.explicitAccessMode === true) return "SEALED";
+  return "NORMAL";
+}
+
 function formatClientSummaryLine(c, nowMs) {
   const isSusp = c.status === "SUSPENDED";
   const isUnlim = !c.expiresAtEpochMs;
@@ -701,7 +708,8 @@ function formatClientSummaryLine(c, nowMs) {
   const remTxt = isSusp ? "OFF" : isUnlim ? "Unlimited" : isExp ? "Expired" : (remHours <= 48 ? `${remHours}h left` : `${remDays}d left`);
   const priceTxt = c.pricePaid ? ` • ৳${c.pricePaid}` : "";
   const filterTxt = c.matchFilter ? ` 🎯[${c.matchFilter}]` : "";
-  const secBadge = String(c.accessMode || "SEALED").toUpperCase() === "MASKED_PROXY" ? " 🛡️[PROXY]" : " 🔒[SEALED]";
+  const mode = resolveEffectiveAccessMode(c);
+  const secBadge = mode === "MASKED_PROXY" ? " 🛡️[PROXY]" : mode === "SEALED" ? " 🔒[SEALED]" : "";
   return `${icon} <code>${escapeHtml(c.username)}</code> — ${escapeHtml(c.planName || "Plan")} (${remTxt})${priceTxt}${secBadge}${escapeHtml(filterTxt)}`;
 }
 
@@ -709,26 +717,27 @@ function buildClientForwardMessage(origin, c) {
   const base = origin.replace(/\/+$/, "");
   const u = c.username;
   const expStr = c.expiresAtEpochMs ? new Date(c.expiresAtEpochMs).toISOString().slice(0, 10) : "♾️ Unlimited (Lifetime)";
-  const mode = String(c.accessMode || "SEALED").toUpperCase();
+  const mode = resolveEffectiveAccessMode(c);
   const modeLabel = mode === "MASKED_PROXY"
     ? "🛡️ MASKED PROXY (CDN/Key Hidden + Anti-Browser)"
-    : "🔒 SEALED PLV2 (100% Encrypted — Zero Link/Key Leak)";
+    : mode === "SEALED"
+    ? "🔒 SEALED PLV2 (Encrypted App-Only)"
+    : "🟢 NORMAL JSON (All Apps, Websites & Players)";
   return [
     `✅ <b>Your Live Sports API is Ready!</b>`,
     ``,
     `🔑 <b>Username:</b> <code>${escapeHtml(u)}</code>`,
-    c.apiKey ? `🔐 <b>API Key:</b> <code>${escapeHtml(c.apiKey)}</code>` : ``,
     `📦 <b>Plan:</b> ${escapeHtml(c.planName || "30 Days Plan")}`,
-    `🛡 <b>Security:</b> ${modeLabel}`,
+    `⚡ <b>Mode:</b> ${modeLabel}`,
     `📅 <b>Valid Until:</b> ${expStr}`,
-    `⚡ <b>Status:</b> ${c.status === "SUSPENDED" ? "🔴 OFF (Suspended)" : "🟢 ACTIVE"}`,
+    `🟢 <b>Status:</b> ${c.status === "SUSPENDED" ? "🔴 OFF (Suspended)" : "🟢 ACTIVE"}`,
     c.matchFilter ? `🎯 <b>Match Only:</b> ${escapeHtml(c.matchFilter)}` : ``,
     ``,
-    `🌐 <b>Website / JSON Link:</b>`,
-    `<code>${base}/api/v1/user.json?username=${escapeHtml(u)}${c.apiKey ? `&api_key=${escapeHtml(c.apiKey)}` : ""}</code>`,
+    `🌐 <b>API Link (Copy & Paste):</b>`,
+    `<code>${base}/api/v1/user.json?username=${escapeHtml(u)}</code>`,
     ``,
-    `📱 <b>Sealed App Link:</b>`,
-    `<code>${base}/api/v1/user?username=${escapeHtml(u)}${c.apiKey ? `&api_key=${escapeHtml(c.apiKey)}` : ""}</code>`
+    `📱 <b>Alt Endpoint:</b>`,
+    `<code>${base}/api/v1/user?username=${escapeHtml(u)}</code>`
   ].filter(Boolean).join("\n");
 }
 
@@ -754,16 +763,23 @@ function adminMainKeyboard() {
 function clientActionKeyboard(c) {
   const u = c.username;
   const isSusp = c.status === "SUSPENDED";
-  const isMasked = String(c.accessMode || "SEALED").toUpperCase() === "MASKED_PROXY";
+  const curMode = resolveEffectiveAccessMode(c);
+  const modeRow = curMode === "NORMAL"
+    ? [
+        { text: "🔒 SEALED", callback_data: `seal:${u}` },
+        { text: "🛡️ PROXY", callback_data: `proxy:${u}` }
+      ]
+    : [
+        { text: "🟢 NORMAL (সহজ)", callback_data: `normal:${u}` },
+        { text: curMode === "SEALED" ? "🛡️ PROXY" : "🔒 SEALED", callback_data: `${curMode === "SEALED" ? "proxy" : "seal"}:${u}` }
+      ];
   return {
     inline_keyboard: [
       [
         { text: isSusp ? "▶ চালু করুন (ON)" : "⛔ বন্ধ করুন (OFF)", callback_data: `${isSusp ? "on" : "off"}:${u}` },
         { text: "♾️ আনলিমিটেড করুন", callback_data: `unlim:${u}` }
       ],
-      [
-        { text: isMasked ? "🔒 SEALED (PLV2) করুন" : "🛡️ MASKED PROXY করুন", callback_data: `${isMasked ? "seal" : "proxy"}:${u}` }
-      ],
+      modeRow,
       [
         { text: "🔄 +৩০ দিন", callback_data: `renew30:${u}` },
         { text: "📅 +৭ দিন", callback_data: `renew7:${u}` }
@@ -808,11 +824,12 @@ function buildListKeyboard(list, page = 0) {
   return { inline_keyboard: rows, safePage, totalPages };
 }
 
-function createClientRecord(uname, days, pricePaid, filter = "", isTrial = false, accessMode = "SEALED") {
+function createClientRecord(uname, days, pricePaid, filter = "", isTrial = false, accessMode = "NORMAL") {
   const nowMs = Date.now();
   const isUnlimited = (days === 0 || days === null);
   const randBytes = crypto.getRandomValues(new Uint8Array(10));
   const apiKey = "plv_live_" + Array.from(randBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const normMode = accessMode === "MASKED_PROXY" ? "MASKED_PROXY" : accessMode === "SEALED" ? "SEALED" : "NORMAL";
   return {
     isApiClientLicense: true,
     apiKey,
@@ -820,7 +837,8 @@ function createClientRecord(uname, days, pricePaid, filter = "", isTrial = false
     clientName: uname,
     clientAppTitle: isTrial ? `${uname} Trial` : `${uname} Sports`,
     allowedPackage: "*",
-    accessMode: accessMode === "MASKED_PROXY" ? "MASKED_PROXY" : "SEALED",
+    accessMode: normMode,
+    explicitAccessMode: normMode !== "NORMAL",
     planName: isUnlimited
       ? "Unlimited Plan (Lifetime)"
       : isTrial
@@ -1147,21 +1165,33 @@ async function handleTelegramUpdate(update, env, origin) {
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
-    } else if (act === "seal") {
-      client.accessMode = "SEALED";
+    } else if (act === "normal") {
+      client.accessMode = "NORMAL";
+      client.explicitAccessMode = true;
       await saveKvRegistry(env, reg);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `🔒 <code>${escapeHtml(uname)}</code> এখন <b>SEALED (PLV2 Encrypted)</b> মোডে সেট করা হয়েছে! ব্রাউজার বা HTTP স্নিফার দিয়ে কোনো লিংক বা DRM Key দেখা যাবে না।`,
+        text: `🟢 <code>${escapeHtml(uname)}</code> এখন <b>NORMAL JSON (সহজ মোড)</b>-এ সেট করা হয়েছে! সব ওয়েবসাইট, ব্রাউজার, APK এবং প্লেয়ারে সহজে চলবে।\n\n${buildClientForwardMessage(origin, client)}`,
+        parse_mode: "HTML",
+        reply_markup: clientActionKeyboard(client)
+      });
+    } else if (act === "seal") {
+      client.accessMode = "SEALED";
+      client.explicitAccessMode = true;
+      await saveKvRegistry(env, reg);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: `🔒 <code>${escapeHtml(uname)}</code> এখন <b>SEALED (PLV2 Encrypted)</b> মোডে সেট করা হয়েছে!`,
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
     } else if (act === "proxy") {
       client.accessMode = "MASKED_PROXY";
+      client.explicitAccessMode = true;
       await saveKvRegistry(env, reg);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: `🛡️ <code>${escapeHtml(uname)}</code> এখন <b>MASKED PROXY</b> মোডে সেট করা হয়েছে! সব আসল CDN লিংক (/v1/play) ও ClearKey (/v1/drm) দিয়ে লুকানো থাকবে এবং ব্রাউজারে খুললে ব্লক দেখাবে।`,
+        text: `🛡️ <code>${escapeHtml(uname)}</code> এখন <b>MASKED PROXY</b> মোডে সেট করা হয়েছে!`,
         parse_mode: "HTML",
         reply_markup: clientActionKeyboard(client)
       });
@@ -1461,20 +1491,23 @@ async function handleTelegramUpdate(update, env, origin) {
     return;
   }
 
-  if (cmd === "/seal" || cmd === "/proxy") {
+  if (cmd === "/normal" || cmd === "/seal" || cmd === "/proxy") {
     const uname = sanitizeUsername(parts[1]);
     if (!uname || !reg[uname]) {
       await tgApi(env, "sendMessage", { chat_id: chatId, text: `❌ ক্লায়েন্ট পাওয়া যায়নি। ব্যবহার: <code>${cmd} TRIAL1</code>`, parse_mode: "HTML", reply_markup: adminMainKeyboard() });
       return;
     }
-    const mode = cmd === "/proxy" ? "MASKED_PROXY" : "SEALED";
+    const mode = cmd === "/proxy" ? "MASKED_PROXY" : cmd === "/seal" ? "SEALED" : "NORMAL";
     reg[uname].accessMode = mode;
+    reg[uname].explicitAccessMode = true;
     await saveKvRegistry(env, reg);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
-      text: mode === "SEALED"
-        ? `🔒 <code>${escapeHtml(uname)}</code> এখন <b>SEALED (100% Encrypted PLV2)</b> মোডে আছে!`
-        : `🛡️ <code>${escapeHtml(uname)}</code> এখন <b>MASKED PROXY (CDN/DRM Hidden)</b> মোডে আছে!`,
+      text: mode === "NORMAL"
+        ? `🟢 <code>${escapeHtml(uname)}</code> এখন <b>NORMAL JSON</b> মোডে আছে (সব জায়গায় চলবে)!`
+        : mode === "SEALED"
+        ? `🔒 <code>${escapeHtml(uname)}</code> এখন <b>SEALED (Encrypted PLV2)</b> মোডে আছে!`
+        : `🛡️ <code>${escapeHtml(uname)}</code> এখন <b>MASKED PROXY</b> মোডে আছে!`,
       parse_mode: "HTML",
       reply_markup: clientActionKeyboard(reg[uname])
     });
@@ -1582,16 +1615,6 @@ export default {
       const catalog = await loadAppCloudCatalog(env);
       const items = Object.values(catalog).sort((a, b) => (b.updatedAtEpochMs || 0) - (a.updatedAtEpochMs || 0));
       const payloadObj = { ok: true, count: items.length, items };
-      if (isBrowserDirectRequest(request, url, env)) {
-        const sealed = await encryptPlv2Json(payloadObj);
-        return jsonResponse({
-          status: "ok",
-          shield: "PLAYLIVE_SEALED_V2",
-          format: "PLV2",
-          notice: "Direct browser inspection is blocked. Encrypted payload requires PlayLive Vault.",
-          payload: sealed
-        });
-      }
       return new Response(JSON.stringify(payloadObj), {
         status: 200,
         headers: {
@@ -1795,6 +1818,35 @@ export default {
       const ctype = (upResp.headers.get("content-type") || "").toLowerCase();
       const lowerPath = finalUrl.split("?")[0].toLowerCase();
 
+      // Collect any upstream Set-Cookie session tokens (e.g. Akamai _alid_/hdntl) into proxied headers
+      const mergedHdrs = { ...hiddenHdrs };
+      try {
+        const setCookie = upResp.headers.get("set-cookie");
+        if (setCookie) {
+          const cookiePairs = setCookie
+            .split(/,(?=[^;,\s]+=)/)
+            .map((c) => c.split(";")[0].trim())
+            .filter(Boolean);
+          if (cookiePairs.length > 0) {
+            const existingMap = new Map();
+            String(mergedHdrs["Cookie"] || "").split(";").forEach((kv) => {
+              const eq = kv.indexOf("=");
+              if (eq > 0) existingMap.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
+            });
+            cookiePairs.forEach((kv) => {
+              const eq = kv.indexOf("=");
+              if (eq > 0) existingMap.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
+            });
+            mergedHdrs["Cookie"] = Array.from(existingMap.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+          }
+        }
+      } catch (_) {}
+
+      const parentUrlObj = (() => {
+        try { return new URL(finalUrl); } catch (_) { return null; }
+      })();
+      const parentSearch = parentUrlObj ? parentUrlObj.search : "";
+
       if (ctype.includes("mpegurl") || lowerPath.endsWith(".m3u8") || lowerPath.endsWith(".m3u")) {
         const rawText = await upResp.text();
         if (rawText.includes("#EXTM3U")) {
@@ -1802,8 +1854,11 @@ export default {
           const tokExp = Date.now() + 21600000;
           const wrapUrl = async (rawRef) => {
             try {
-              const abs = new URL(rawRef, baseParent).toString();
-              const subTok = await signEdgeToken({ u: tokData.u, url: abs, hdrs: hiddenHdrs, exp: tokExp });
+              const absUrl = new URL(rawRef, baseParent);
+              if (!absUrl.search && parentSearch) {
+                absUrl.search = parentSearch;
+              }
+              const subTok = await signEdgeToken({ u: tokData.u, url: absUrl.toString(), hdrs: mergedHdrs, exp: tokExp });
               return `${url.origin}/v1/play?t=${encodeURIComponent(subTok)}`;
             } catch (_) {
               return rawRef;
@@ -1851,12 +1906,12 @@ export default {
           const fullTag = m[0];
           const attrs = m[1] || "";
           const rawBase = m[2].trim();
-          const bDir = rawBase.endsWith("/") ? rawBase : rawBase.replace(/\/[^/?]+$/, "/");
-          const bTok = await signEdgeToken({ u: tokData.u, base: bDir, hdrs: hiddenHdrs, exp: tokExp });
+          const bDir = rawBase.endsWith("/") ? rawBase : rawBase.replace(/\/[^/?]+(\?.*)?$/, "/");
+          const bTok = await signEdgeToken({ u: tokData.u, base: bDir, q: parentSearch, hdrs: mergedHdrs, exp: tokExp });
           mpdXml = mpdXml.replace(fullTag, `<BaseURL${attrs}>${url.origin}/v1/seg/${encodeURIComponent(bTok)}/</BaseURL>`);
         }
         if (mpdMatches.length === 0) {
-          const bTok = await signEdgeToken({ u: tokData.u, base: baseDir, hdrs: hiddenHdrs, exp: tokExp });
+          const bTok = await signEdgeToken({ u: tokData.u, base: baseDir, q: parentSearch, hdrs: mergedHdrs, exp: tokExp });
           mpdXml = mpdXml.replace(/(<MPD\b[^>]*>)/i, `$1\n  <BaseURL>${url.origin}/v1/seg/${encodeURIComponent(bTok)}/</BaseURL>`);
         }
         return new Response(mpdXml, {
@@ -1895,7 +1950,11 @@ export default {
       }
       let targetSegUrl;
       try {
-        targetSegUrl = new URL(relPath + url.search, tokData.base).toString();
+        const resolved = new URL(relPath + url.search, tokData.base);
+        if (!resolved.search && tokData.q) {
+          resolved.search = tokData.q;
+        }
+        targetSegUrl = resolved.toString();
       } catch (_) {
         return jsonResponse({ status: "error", message: "Invalid segment path" }, 400);
       }
@@ -1953,7 +2012,7 @@ export default {
         username: lic.username || lic.clientName,
         clientName: lic.clientName,
         clientAppTitle: lic.clientAppTitle || "PLAYLIVE",
-        accessMode: String(lic.accessMode || "SEALED").toUpperCase(),
+        accessMode: resolveEffectiveAccessMode(lic),
         planName: lic.planName || "30 Days Plan",
         expiresAtEpochMs: lic.expiresAtEpochMs,
         daysRemaining
@@ -2064,10 +2123,13 @@ export default {
       const tokenBudget = { rem: Math.max(0, 44 - 3 - toResolveSet.size) };
 
       const clientUname = lic.username || lic.clientName || "CLIENT";
-      const effectiveMode = String(lic.accessMode || "SEALED").toUpperCase();
+      const effectiveMode = resolveEffectiveAccessMode(lic);
       const isAppOnlyPath = url.pathname === "/api/v1/user" || url.pathname === "/v1/user";
       const isBrowserView = isBrowserDirectRequest(request, url, env);
-      const mustSealEnvelope = effectiveMode !== "MASKED_PROXY" || isAppOnlyPath || isBrowserView;
+      const mustSealEnvelope =
+        effectiveMode === "SEALED" ||
+        (effectiveMode === "MASKED_PROXY" && (isAppOnlyPath || isBrowserView));
+      const useMaskedProxy = effectiveMode === "MASKED_PROXY" && !mustSealEnvelope;
       const tokenExpMs = nowMs + 21600000;
 
       let liveCount = 0;
@@ -2107,21 +2169,7 @@ export default {
                     if (!/^https?:\/\//i.test(parsedStream.cleanUrl)) return null;
 
                     const rawDrm = cleanStr(obj.api) || cleanStr(obj.drmLicense);
-                    if (mustSealEnvelope) {
-                      const entry = {
-                        title: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
-                        link: parsedStream.cleanUrl,
-                        logo: cleanHttpsUrl(obj.logo),
-                        type: typeof obj.scheme === "number" ? obj.scheme : (parsedStream.cleanUrl.includes(".mpd") ? 0 : 1),
-                        api: rawDrm,
-                        tokenApi: ""
-                      };
-                      if (Object.keys(parsedStream.headers).length > 0) {
-                        entry.headers = parsedStream.headers;
-                        entry.stream_url = parsedStream.streamUrl;
-                      }
-                      return entry;
-                    } else {
+                    if (useMaskedProxy) {
                       // MASKED_PROXY: Replace real CDN URLs, headers & ClearKey hex with signed expiring edge proxy URLs
                       const playTok = await signEdgeToken({
                         u: clientUname,
@@ -2147,6 +2195,21 @@ export default {
                         drmScheme: maskedDrm ? "clearkey" : "",
                         tokenApi: ""
                       };
+                    } else {
+                      // NORMAL JSON (default) or SEALED PLV2 inner payload: standard direct playable JSON
+                      const entry = {
+                        title: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
+                        link: parsedStream.cleanUrl,
+                        logo: cleanHttpsUrl(obj.logo),
+                        type: typeof obj.scheme === "number" ? obj.scheme : (parsedStream.cleanUrl.includes(".mpd") ? 0 : 1),
+                        api: rawDrm,
+                        tokenApi: ""
+                      };
+                      if (Object.keys(parsedStream.headers).length > 0) {
+                        entry.headers = parsedStream.headers;
+                        entry.stream_url = parsedStream.streamUrl;
+                      }
+                      return entry;
                     }
                   })
                 );
@@ -2197,7 +2260,7 @@ export default {
                 date: cleanStr(h.date),
                 time: cleanStr(h.time)
               };
-              if (mustSealEnvelope) {
+              if (!useMaskedProxy) {
                 outHl.links = cleanStr(h.links || h.url || h.videoUrl).replace(/^\/+/, "");
               }
               return outHl;
@@ -2248,21 +2311,7 @@ export default {
             if (!/^https?:\/\//i.test(decUrl)) return null;
             const decDrm = s.drmLicense ? await decryptPlv1Text(s.drmLicense) : "";
             const parsedS = parsePipeLinkAndHeaders(decUrl, s);
-            if (mustSealEnvelope) {
-              const entry = {
-                title: cleanDisplayBrand(s.name) || `Server ${sIdx + 1}`,
-                link: parsedS.cleanUrl,
-                logo: cleanHttpsUrl(m.bannerImageUrl),
-                type: parsedS.cleanUrl.includes(".mpd") ? 0 : 1,
-                api: decDrm,
-                tokenApi: ""
-              };
-              if (Object.keys(parsedS.headers).length > 0) {
-                entry.headers = parsedS.headers;
-                entry.stream_url = parsedS.streamUrl;
-              }
-              return entry;
-            } else {
+            if (useMaskedProxy) {
               const playTok = await signEdgeToken({ u: clientUname, url: parsedS.cleanUrl, hdrs: parsedS.headers, exp: tokenExpMs });
               let maskedDrm = decDrm;
               if (decDrm && !/^https?:\/\//i.test(decDrm) && decDrm.includes(":")) {
@@ -2278,6 +2327,20 @@ export default {
                 drmScheme: maskedDrm ? "clearkey" : "",
                 tokenApi: ""
               };
+            } else {
+              const entry = {
+                title: cleanDisplayBrand(s.name) || `Server ${sIdx + 1}`,
+                link: parsedS.cleanUrl,
+                logo: cleanHttpsUrl(m.bannerImageUrl),
+                type: parsedS.cleanUrl.includes(".mpd") ? 0 : 1,
+                api: decDrm,
+                tokenApi: ""
+              };
+              if (Object.keys(parsedS.headers).length > 0) {
+                entry.headers = parsedS.headers;
+                entry.stream_url = parsedS.streamUrl;
+              }
+              return entry;
             }
           }))).filter(Boolean);
 

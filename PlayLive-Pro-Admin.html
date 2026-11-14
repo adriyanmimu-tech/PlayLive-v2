@@ -932,10 +932,11 @@
             <input id="api_client_filter" value="" placeholder="e.g. pakistan india OR brazil (Blank = All)" />
           </div>
           <div class="form-group">
-            <label>🛡 Anti-Theft Protection Mode (চুরি রোধ সিস্টেম)</label>
+            <label>⚡ API Output Mode (নরমাল সবার জন্য সহজ)</label>
             <select id="api_client_mode">
-              <option value="SEALED" selected>🔒 SEALED APK Only (100% Encrypted PLV2 — Zero Link/Key Leak)</option>
-              <option value="MASKED_PROXY">🛡️ Masked Proxy JSON (Hides CDN + /v1/drm + Blocks Browser)</option>
+              <option value="NORMAL" selected>🟢 Standard JSON (Easy — All Websites, Apps &amp; Players)</option>
+              <option value="SEALED">🔒 SEALED APK Only (Encrypted PLV2)</option>
+              <option value="MASKED_PROXY">🛡️ Masked Proxy JSON (Hides CDN + /v1/drm)</option>
             </select>
           </div>
           <div class="form-group">
@@ -2848,8 +2849,10 @@
         const isUnlim = !c.expiresAtEpochMs;
         const isExpired = !isUnlim && now > c.expiresAtEpochMs;
         const isSuspended = c.status === "SUSPENDED";
-        const mode = String(c.accessMode || "SEALED").toUpperCase();
+        const rawMode = String(c.accessMode || "NORMAL").toUpperCase();
+        const mode = (rawMode === "MASKED_PROXY" || (rawMode === "SEALED" && c.explicitAccessMode === true)) ? rawMode : "NORMAL";
         const isMasked = mode === "MASKED_PROXY";
+        const isSealed = mode === "SEALED";
         const daysLeft = isUnlim ? "Unlimited" : `${Math.max(0, Math.ceil((c.expiresAtEpochMs - now) / 86400000))}d left`;
         const expDateStr = isUnlim ? "Lifetime" : new Date(c.expiresAtEpochMs).toLocaleDateString("en-GB");
         const badgeHtml = isSuspended
@@ -2859,7 +2862,9 @@
           : `<span style="background:rgba(16,185,129,0.2);color:#34d399;border:1px solid #10b981;padding:3px 9px;border-radius:99px;font-size:10.5px;font-weight:800;">● ON (${daysLeft})</span>`;
         const secPill = isMasked
           ? `<span style="background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.5);padding:2px 8px;border-radius:99px;font-size:10px;font-weight:800;">🛡️ MASKED PROXY</span>`
-          : `<span style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.5);padding:2px 8px;border-radius:99px;font-size:10px;font-weight:800;">🔒 SEALED PLV2</span>`;
+          : isSealed
+          ? `<span style="background:rgba(245,158,11,0.16);color:#fbbf24;border:1px solid rgba(245,158,11,0.5);padding:2px 8px;border-radius:99px;font-size:10px;font-weight:800;">🔒 SEALED PLV2</span>`
+          : `<span style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.5);padding:2px 8px;border-radius:99px;font-size:10px;font-weight:800;">🟢 NORMAL JSON</span>`;
         const uname = c.username || (c.clientName || "CLIENT").replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase();
         return `
           <div class="match-card" style="padding:12px;border-color:${isSuspended ? "rgba(244,63,94,0.45)" : "rgba(16,185,129,0.35)"};">
@@ -2878,7 +2883,7 @@
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn-edit" style="border-color:#38bdf8;color:#38bdf8;" onclick="window.toggleClientAccessMode('${escJsArg(uname)}')">${isMasked ? "🔒 Switch to SEALED" : "🛡️ Switch to PROXY"}</button>
+              <button type="button" class="btn-edit" style="border-color:#38bdf8;color:#38bdf8;" onclick="window.toggleClientAccessMode('${escJsArg(uname)}')">${mode === "NORMAL" ? "🔒 Enable Shield" : "🟢 Switch to NORMAL"}</button>
               <button type="button" class="btn-edit" style="border-color:${isSuspended ? "#10b981" : "#f59e0b"};color:${isSuspended ? "#10b981" : "#f59e0b"};" onclick="window.toggleSuspendApiClient('${escJsArg(uname)}')">${isSuspended ? "▶ Turn ON" : "⛔ Turn OFF"}</button>
               <button type="button" class="btn-edit" style="border-color:#a855f7;color:#a855f7;" onclick="window.renewApiClient30Days('${escJsArg(uname)}')">+30 Days</button>
               <button type="button" class="btn-danger" onclick="window.deleteApiClient('${escJsArg(uname)}')">Delete</button>
@@ -2897,13 +2902,15 @@
         const allowedPackage = (document.getElementById("api_client_pkg")?.value || "*").trim() || "*";
         const days = parseInt(document.getElementById("api_client_plan")?.value || "30", 10);
         const matchFilter = (document.getElementById("api_client_filter")?.value || "").trim();
-        const accessMode = (document.getElementById("api_client_mode")?.value || "SEALED").trim() || "SEALED";
+        const accessMode = (document.getElementById("api_client_mode")?.value || "NORMAL").trim() || "NORMAL";
         const planName = days === 0 ? "Unlimited Plan (Lifetime)" : (days === 1 ? "24 Hours Trial" : `${days} Days Plan`);
         const now = Date.now();
         const license = {
           isApiClientLicense: true,
           apiKey: generateRandomApiKey(),
-          username, clientName, clientAppTitle, allowedPackage, accessMode, planName,
+          username, clientName, clientAppTitle, allowedPackage, accessMode,
+          explicitAccessMode: accessMode !== "NORMAL",
+          planName,
           status: "ACTIVE",
           matchFilter,
           maxEvents: matchFilter ? 1 : 0,
@@ -2928,13 +2935,15 @@
       try {
         const existing = cloudApiClients.find(x => x.username === username);
         if (!existing) return;
-        const nextMode = String(existing.accessMode || "SEALED").toUpperCase() === "MASKED_PROXY" ? "SEALED" : "MASKED_PROXY";
+        const rawMode = String(existing.accessMode || "NORMAL").toUpperCase();
+        const curMode = (rawMode === "MASKED_PROXY" || (rawMode === "SEALED" && existing.explicitAccessMode === true)) ? rawMode : "NORMAL";
+        const nextMode = curMode === "NORMAL" ? "SEALED" : "NORMAL";
         await adminFetch("/api/admin/client-license", {
           method: "POST",
-          body: JSON.stringify({ action: "upsert", username, license: { ...existing, accessMode: nextMode } })
+          body: JSON.stringify({ action: "upsert", username, license: { ...existing, accessMode: nextMode, explicitAccessMode: true } })
         });
         await window.syncAdminCloudItems();
-        showToast(`✓ Client '${username}' security switched to ${nextMode}`);
+        showToast(`✓ Client '${username}' switched to ${nextMode}`);
       } catch (e) { handleCloudWriteError(e); }
     };
 
@@ -2990,29 +2999,34 @@
     window.copyUserEndpointUrl = (uname) => {
       const existing = cloudApiClients.find(x => x.username === uname) || { username: uname };
       const gw = getWorkerBase();
-      const keyQ = existing.apiKey ? `&api_key=${existing.apiKey}` : "";
-      const path = String(existing.accessMode || "SEALED").toUpperCase() === "MASKED_PROXY" ? "/api/v1/user.json" : "/api/v1/user";
-      const url = `${gw}${path}?username=${uname}${keyQ}`;
+      const rawMode = String(existing.accessMode || "NORMAL").toUpperCase();
+      const mode = (rawMode === "MASKED_PROXY" || (rawMode === "SEALED" && existing.explicitAccessMode === true)) ? rawMode : "NORMAL";
+      const path = mode === "SEALED" ? "/api/v1/user" : "/api/v1/user.json";
+      const url = `${gw}${path}?username=${uname}`;
       navigator.clipboard?.writeText(url);
-      showToast(`✓ Copied (${existing.accessMode || "SEALED"}): ${url}`);
+      showToast(`✓ Copied (${mode}): ${url}`);
     };
     window.copyBuyerSetupPack = (uname) => {
       const existing = cloudApiClients.find(x => x.username === uname) || { username: uname };
       const gw = getWorkerBase();
-      const mode = String(existing.accessMode || "SEALED").toUpperCase();
-      const keyQ = existing.apiKey ? `&api_key=${existing.apiKey}` : "";
+      const rawMode = String(existing.accessMode || "NORMAL").toUpperCase();
+      const mode = (rawMode === "MASKED_PROXY" || (rawMode === "SEALED" && existing.explicitAccessMode === true)) ? rawMode : "NORMAL";
+      const modeText = mode === "MASKED_PROXY"
+        ? "MASKED PROXY (CDN/DRM Hidden)"
+        : mode === "SEALED"
+        ? "SEALED PLV2 (Encrypted App-Only)"
+        : "NORMAL JSON (Easy — All Websites, Apps & Players)";
       const pack = [
         `✅ Your Live Sports API is Ready & Active!`,
-        `🛡 Security: ${mode === "MASKED_PROXY" ? "MASKED PROXY (CDN/DRM Hidden)" : "SEALED PLV2 (100% Encrypted)"}`,
+        `⚡ Mode: ${modeText}`,
         ``,
-        `🌐 Website / JSON Link:`,
-        `${gw}/api/v1/user.json?username=${uname}${keyQ}`,
+        `🌐 API Link (Copy & Paste):`,
+        `${gw}/api/v1/user.json?username=${uname}`,
         ``,
-        `📱 Sealed App API Link:`,
-        `${gw}/api/v1/user?username=${uname}${keyQ}`,
+        `📱 Alt Endpoint:`,
+        `${gw}/api/v1/user?username=${uname}`,
         ``,
         `👤 Username: ${uname}`,
-        existing.apiKey ? `🔐 API Key: ${existing.apiKey}` : ``,
         `📦 Plan: ${existing.planName || "30 Days Plan"}`
       ].filter(Boolean).join("\n");
       navigator.clipboard?.writeText(pack);
