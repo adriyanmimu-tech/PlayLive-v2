@@ -326,9 +326,16 @@ export default {
           const ev = w.event ? JSON.parse(w.event) : w;
           if (ev.visible === false) return null;
           const startMs = parseUtcEpoch(ev.date, ev.time);
-          const durMs = Math.max(ev.duration || 240, 240) * 60000;
+          const evName = `${ev.eventName || ""} ${ev.category || ""}`.toLowerCase();
+          const isCricket = evName.includes("cricket") || evName.includes("ipl") || evName.includes("psl") || evName.includes("bpl") || evName.includes("bbl") || evName.includes("big bash") || evName.includes("asia cup") || evName.includes("odi") || evName.includes("test");
+          const isShortCricket = isCricket && /t10|t20|ipl|psl|bpl|big bash|bbl|cpl|lpl|sa20|ilt20|hundred|blast/i.test(evName);
+          const defaultDurMs = isCricket
+            ? (evName.includes("t10") ? 210 : isShortCricket ? 360 : 600) * 60000
+            : 240 * 60000;
+          const durMs = Math.max((ev.duration || 0) * 60000, defaultDurMs);
           const endMs = startMs + durMs;
-          const status = startMs > 0 && nowMs >= startMs - 900000 && nowMs <= endMs
+          const liveStartMs = startMs > 1800000 ? startMs - 1800000 : startMs;
+          const status = startMs > 0 && nowMs >= liveStartMs && nowMs <= endMs
             ? "Live"
             : startMs > nowMs
             ? "Upcoming"

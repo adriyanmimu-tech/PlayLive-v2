@@ -271,14 +271,24 @@ async function fetchLiveDataset(nowMs) {
     const ev = w.event ? JSON.parse(w.event) : w;
     if (ev.visible === false) return null;
     const startMs = parseUtcEpoch(ev.date, ev.time);
-    const durMs = Math.max(ev.duration || 240, 240) * 60000;
-    const endMs = startMs + durMs;
+    const evName = `${ev.eventName || ""} ${ev.category || ""}`.toLowerCase();
+    const isCricket = evName.includes("cricket") || evName.includes("ipl") || evName.includes("psl") || evName.includes("bpl") || evName.includes("bbl") || evName.includes("big bash") || evName.includes("asia cup") || evName.includes("odi") || evName.includes("test");
+    const isShortCricket = isCricket && /t10|t20|ipl|psl|bpl|big bash|bbl|cpl|lpl|sa20|ilt20|hundred|blast/i.test(evName);
+    const defaultDurMs = isCricket
+      ? (evName.includes("t10") ? 210 : isShortCricket ? 360 : 600) * 60000
+      : 240 * 60000;
+    const durMs = Math.max((ev.duration || 0) * 60000, defaultDurMs);
+    const parsedEndMs = (ev.end_date && ev.end_time) ? parseUtcEpoch(ev.end_date, ev.end_time) : 0;
+    const endMs = startMs > 0 ? Math.max(parsedEndMs || 0, startMs + durMs) : (parsedEndMs || 0);
+    const liveStartMs = startMs > 1800000 ? startMs - 1800000 : startMs;
     const status =
-      startMs > 0 && nowMs >= startMs - 900000 && nowMs <= endMs
+      startMs > 0 && nowMs >= liveStartMs && nowMs <= endMs
         ? "Live"
         : startMs > nowMs
         ? "Upcoming"
-        : "Finish";
+        : endMs > 0 && nowMs > endMs
+        ? "Finish"
+        : "Live";
 
     let channelsData = [];
     if (ev.links && status !== "Finish") {
@@ -334,9 +344,10 @@ function filterClientEvents(allEvents, lic) {
   let list = allEvents;
   const kw = (lic.matchFilter || "").trim().toLowerCase();
   if (kw) {
+    const tokens = kw.split(/[\s,+]+/).filter(Boolean);
     const matched = allEvents.filter((e) => {
       const hay = `${e.title} ${e.cat} ${e.eventInfo?.teamA} ${e.eventInfo?.teamB} ${e.eventInfo?.eventName}`.toLowerCase();
-      return hay.includes(kw);
+      return tokens.every((t) => hay.includes(t));
     });
     // Prefer Live matches first, then Upcoming, then any matched
     matched.sort((a, b) => {

@@ -20,5 +20,18 @@
     "includeChannels": false,
     "createdAtIso": "2026-11-14T10:15:00.000Z",
     "expiresAtIso": "2026-11-15T10:15:00.000Z"
+  },
+  {
+    "username": "CRICKET1",
+    "clientName": "Cricket Trial Client",
+    "clientAppTitle": "PlayLive Cricket Trial",
+    "planName": "24 Hours Cricket 1-Match Trial",
+    "status": "ACTIVE",
+    "matchFilter": "pakistan india",
+    "maxEvents": 1,
+    "includeHighlights": false,
+    "includeChannels": false,
+    "createdAtIso": "2026-11-14T10:27:00.000Z",
+    "expiresAtIso": "2026-11-15T10:27:00.000Z"
   }
 ]
