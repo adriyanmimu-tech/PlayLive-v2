@@ -8,21 +8,40 @@ on:
       - main
       - master
     paths:
-      - "api-clients/atv-config.json"
+      - "api-clients/**"
       - "scripts/sync-atv-api.mjs"
       - ".github/workflows/atv-api-sync.yml"
   workflow_dispatch:
     inputs:
+      username:
+        description: "Client / Trial Key Name (e.g. ATV, TRIAL1, RAHIM)"
+        required: true
+        default: "TRIAL1"
+        type: string
       action:
-        description: "Client ATV Control (Keep current / Suspend OFF / Activate ON / +30 Days)"
+        description: "Action (Refresh / 24h Trial / 3d Trial / 7d / 30d / Suspend / Activate / Delete)"
         required: true
         default: "KEEP"
         type: choice
         options:
           - KEEP
+          - SET_TRIAL_24H
+          - SET_TRIAL_3D
+          - RENEW_7_DAYS
+          - RENEW_30_DAYS
           - SUSPEND
           - ACTIVATE
-          - RENEW_30_DAYS
+          - DELETE
+      match_filter:
+        description: "Optional 1-Match Filter Keyword for Trial (e.g. brazil, india; blank = all matches)"
+        required: false
+        default: ""
+        type: string
+      client_title:
+        description: "Optional App/Brand Title (blank = keep existing)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -48,18 +67,21 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Generate Live ATV 30-Day API JSON
+      - name: Generate Live Multi-Client & Trial API JSON
         env:
+          ATV_USERNAME: ${{ github.event.inputs.username || 'ATV' }}
           ATV_ACTION: ${{ github.event.inputs.action || 'KEEP' }}
+          ATV_MATCH_FILTER: ${{ github.event.inputs.match_filter || '' }}
+          ATV_CLIENT_TITLE: ${{ github.event.inputs.client_title || '' }}
         run: node scripts/sync-atv-api.mjs
 
-      - name: Save Toggle State if Changed (ON / OFF / Renew)
+      - name: Save Client State if Changed
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.action != 'KEEP'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add api-clients/atv-config.json
-          git diff --staged --quiet || git commit -m "Update ATV API status: ${{ github.event.inputs.action }}"
+          git add api-clients/
+          git diff --staged --quiet || git commit -m "Update API client (${{ github.event.inputs.username }}): ${{ github.event.inputs.action }}"
           git push
 
       - name: Setup Pages

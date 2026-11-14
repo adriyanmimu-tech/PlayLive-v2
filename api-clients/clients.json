@@ -1,0 +1,24 @@
+[
+  {
+    "username": "ATV",
+    "clientName": "ATV",
+    "clientAppTitle": "ATV Sports",
+    "planName": "30 Days Plan",
+    "status": "ACTIVE",
+    "createdAtIso": "2026-11-14T05:37:00.000Z",
+    "expiresAtIso": "2026-12-14T05:37:00.000Z"
+  },
+  {
+    "username": "TRIAL1",
+    "clientName": "Trial Client 1",
+    "clientAppTitle": "PlayLive 1-Match Trial",
+    "planName": "24 Hours Single-Match Trial",
+    "status": "ACTIVE",
+    "matchFilter": "brazil",
+    "maxEvents": 1,
+    "includeHighlights": false,
+    "includeChannels": false,
+    "createdAtIso": "2026-11-14T10:15:00.000Z",
+    "expiresAtIso": "2026-11-15T10:15:00.000Z"
+  }
+]

@@ -105,53 +105,6 @@ function parseUtcEpoch(dateStr, timeStr) {
   }
 }
 
-async function loadEffectiveLicense() {
-  const configPath = path.resolve("api-clients/atv-config.json");
-  let localCfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
-
-  // Check manual action override from GitHub Actions workflow_dispatch
-  const actionOverride = (process.env.ATV_ACTION || "").trim().toUpperCase();
-  if (actionOverride === "SUSPEND") {
-    localCfg.status = "SUSPENDED";
-    fs.writeFileSync(configPath, JSON.stringify(localCfg, null, 2) + "\n");
-  } else if (actionOverride === "ACTIVATE") {
-    localCfg.status = "ACTIVE";
-    fs.writeFileSync(configPath, JSON.stringify(localCfg, null, 2) + "\n");
-  } else if (actionOverride === "RENEW_30_DAYS") {
-    localCfg.status = "ACTIVE";
-    const baseMs = Math.max(Date.now(), Date.parse(localCfg.expiresAtIso || "") || Date.now());
-    localCfg.expiresAtIso = new Date(baseMs + 30 * 86400000).toISOString();
-    fs.writeFileSync(configPath, JSON.stringify(localCfg, null, 2) + "\n");
-  }
-
-  // Also check Firestore Admin Panel override if created
-  try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/cloud_items/api_client_user_${localCfg.username.toUpperCase()}`;
-    const resp = await fetch(docUrl);
-    if (resp.ok) {
-      const doc = await resp.json();
-      const cloudLic = JSON.parse(doc?.fields?.payloadJson?.stringValue || "{}");
-      if (cloudLic && cloudLic.isApiClientLicense) {
-        return {
-          username: cloudLic.username || localCfg.username,
-          clientAppTitle: cloudLic.clientAppTitle || localCfg.clientAppTitle,
-          planName: cloudLic.planName || localCfg.planName,
-          status: cloudLic.status || localCfg.status,
-          expiresAtMs: cloudLic.expiresAtEpochMs || Date.parse(localCfg.expiresAtIso)
-        };
-      }
-    }
-  } catch {}
-
-  return {
-    username: localCfg.username || "ATV",
-    clientAppTitle: localCfg.clientAppTitle || "ATV Sports",
-    planName: localCfg.planName || "30 Days Plan",
-    status: localCfg.status || "ACTIVE",
-    expiresAtMs: Date.parse(localCfg.expiresAtIso)
-  };
-}
-
 function formatIvanFluxUtc(ms) {
   if (!ms) return "";
   const d = new Date(ms);
@@ -169,16 +122,238 @@ async function mapInBatches(items, batchSize, mapper) {
   return out;
 }
 
-async function main() {
-  const outDir = path.resolve("_site/api/v1");
-  fs.mkdirSync(outDir, { recursive: true });
+function sanitizeUsername(raw) {
+  return (raw || "ATV").trim().replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase() || "ATV";
+}
 
-  const lic = await loadEffectiveLicense();
-  const nowMs = Date.now();
-  let outputObj;
+function loadAndUpdateClients() {
+  const atvPath = path.resolve("api-clients/atv-config.json");
+  const clientsPath = path.resolve("api-clients/clients.json");
 
+  let clients = [];
+  if (fs.existsSync(clientsPath)) {
+    clients = JSON.parse(fs.readFileSync(clientsPath, "utf8"));
+  }
+  if (fs.existsSync(atvPath)) {
+    const atvCfg = JSON.parse(fs.readFileSync(atvPath, "utf8"));
+    const hasAtv = clients.some((c) => sanitizeUsername(c.username) === sanitizeUsername(atvCfg.username));
+    if (!hasAtv) {
+      clients.unshift(atvCfg);
+    }
+  }
+
+  const actionOverride = (process.env.ATV_ACTION || "KEEP").trim().toUpperCase();
+  const targetUser = sanitizeUsername(process.env.ATV_USERNAME || "ATV");
+  const customTitle = (process.env.ATV_CLIENT_TITLE || "").trim();
+  const matchFilter = (process.env.ATV_MATCH_FILTER || "").trim();
+
+  if (actionOverride !== "KEEP") {
+    const nowIso = new Date().toISOString();
+    if (actionOverride === "DELETE") {
+      if (targetUser !== "ATV") {
+        clients = clients.filter((c) => sanitizeUsername(c.username) !== targetUser);
+      }
+    } else {
+      let idx = clients.findIndex((c) => sanitizeUsername(c.username) === targetUser);
+      if (idx < 0) {
+        clients.push({
+          username: targetUser,
+          clientName: targetUser,
+          clientAppTitle: customTitle || `${targetUser} Sports`,
+          planName: "30 Days Plan",
+          status: "ACTIVE",
+          createdAtIso: nowIso,
+          expiresAtIso: new Date(Date.now() + 30 * 86400000).toISOString()
+        });
+        idx = clients.length - 1;
+      }
+
+      const c = clients[idx];
+      if (customTitle) c.clientAppTitle = customTitle;
+      if (matchFilter) {
+        c.matchFilter = matchFilter;
+        c.maxEvents = 1;
+        c.includeHighlights = false;
+        c.includeChannels = false;
+      } else if (actionOverride === "RENEW_30_DAYS" || actionOverride === "RENEW_7_DAYS") {
+        delete c.matchFilter;
+        delete c.maxEvents;
+        c.includeHighlights = true;
+        c.includeChannels = true;
+      }
+
+      if (actionOverride === "SUSPEND") {
+        c.status = "SUSPENDED";
+      } else if (actionOverride === "ACTIVATE") {
+        c.status = "ACTIVE";
+      } else if (actionOverride === "SET_TRIAL_24H") {
+        c.status = "ACTIVE";
+        c.planName = "24 Hours Trial";
+        c.createdAtIso = nowIso;
+        c.expiresAtIso = new Date(Date.now() + 86400000).toISOString();
+      } else if (actionOverride === "SET_TRIAL_3D") {
+        c.status = "ACTIVE";
+        c.planName = "3 Days Trial";
+        c.createdAtIso = nowIso;
+        c.expiresAtIso = new Date(Date.now() + 3 * 86400000).toISOString();
+      } else if (actionOverride === "RENEW_7_DAYS") {
+        c.status = "ACTIVE";
+        c.planName = "7 Days Plan";
+        const baseMs = Math.max(Date.now(), Date.parse(c.expiresAtIso || "") || Date.now());
+        c.expiresAtIso = new Date(baseMs + 7 * 86400000).toISOString();
+      } else if (actionOverride === "RENEW_30_DAYS") {
+        c.status = "ACTIVE";
+        c.planName = "30 Days Plan";
+        const baseMs = Math.max(Date.now(), Date.parse(c.expiresAtIso || "") || Date.now());
+        c.expiresAtIso = new Date(baseMs + 30 * 86400000).toISOString();
+      }
+      clients[idx] = c;
+    }
+
+    fs.writeFileSync(clientsPath, JSON.stringify(clients, null, 2) + "\n");
+    const updatedAtv = clients.find((c) => sanitizeUsername(c.username) === "ATV");
+    if (updatedAtv && fs.existsSync(atvPath)) {
+      fs.writeFileSync(atvPath, JSON.stringify(updatedAtv, null, 2) + "\n");
+    }
+  }
+
+  return clients;
+}
+
+async function resolveEffectiveLicense(localCfg) {
+  const uname = sanitizeUsername(localCfg.username);
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/cloud_items/api_client_user_${uname}`;
+    const resp = await fetch(docUrl);
+    if (resp.ok) {
+      const doc = await resp.json();
+      const cloudLic = JSON.parse(doc?.fields?.payloadJson?.stringValue || "{}");
+      if (cloudLic && cloudLic.isApiClientLicense) {
+        return {
+          username: uname,
+          clientAppTitle: cloudLic.clientAppTitle || localCfg.clientAppTitle || uname,
+          planName: cloudLic.planName || localCfg.planName || "30 Days Plan",
+          status: cloudLic.status || localCfg.status || "ACTIVE",
+          expiresAtMs: cloudLic.expiresAtEpochMs || Date.parse(localCfg.expiresAtIso || ""),
+          matchFilter: localCfg.matchFilter || "",
+          maxEvents: localCfg.maxEvents || 0,
+          includeHighlights: localCfg.includeHighlights !== false,
+          includeChannels: localCfg.includeChannels !== false
+        };
+      }
+    }
+  } catch {}
+
+  return {
+    username: uname,
+    clientAppTitle: localCfg.clientAppTitle || `${uname} Sports`,
+    planName: localCfg.planName || "30 Days Plan",
+    status: localCfg.status || "ACTIVE",
+    expiresAtMs: Date.parse(localCfg.expiresAtIso || ""),
+    matchFilter: localCfg.matchFilter || "",
+    maxEvents: localCfg.maxEvents || 0,
+    includeHighlights: localCfg.includeHighlights !== false,
+    includeChannels: localCfg.includeChannels !== false
+  };
+}
+
+async function fetchLiveDataset(nowMs) {
+  const [evRaw, hlRaw, chRaw] = await Promise.all([
+    fetchUpstream("events.txt"),
+    fetchUpstream("highlights.txt"),
+    fetchUpstream("Categories.txt")
+  ]);
+  const rawEvents = JSON.parse(decryptPlayzPayload(evRaw));
+  const rawHighlights = JSON.parse(decryptPlayzPayload(hlRaw));
+  const rawChannels = JSON.parse(decryptPlayzPayload(chRaw));
+
+  const formattedEvents = await mapInBatches(rawEvents, 15, async (w, idx) => {
+    const ev = w.event ? JSON.parse(w.event) : w;
+    if (ev.visible === false) return null;
+    const startMs = parseUtcEpoch(ev.date, ev.time);
+    const durMs = Math.max(ev.duration || 240, 240) * 60000;
+    const endMs = startMs + durMs;
+    const status =
+      startMs > 0 && nowMs >= startMs - 900000 && nowMs <= endMs
+        ? "Live"
+        : startMs > nowMs
+        ? "Upcoming"
+        : "Finish";
+
+    let channelsData = [];
+    if (ev.links && status !== "Finish") {
+      try {
+        const sRaw = await fetchUpstream(ev.links);
+        const arr = JSON.parse(decryptPlayzPayload(sRaw));
+        channelsData = arr.map((item, sIdx) => {
+          const obj =
+            typeof item.link === "string" && item.link.trim().startsWith("{")
+              ? JSON.parse(item.link)
+              : item;
+          const fullLink = (obj.link || "").trim();
+          return {
+            title: obj.name || obj.title || `Server ${sIdx + 1}`,
+            link: fullLink.split("|")[0],
+            logo: obj.logo || "",
+            type: typeof obj.scheme === "number" ? obj.scheme : (fullLink.includes(".mpd") ? 0 : 1),
+            api: obj.api || obj.drmLicense || "",
+            tokenApi: obj.tokenApi || ""
+          };
+        });
+      } catch {}
+    }
+
+    return {
+      id: idx + 1,
+      title: ev.eventName || "Live Match",
+      image: (ev.eventLogo || "").replace("http://", "https://"),
+      cat: ev.category || "Sports",
+      eventInfo: {
+        teamA: ev.teamAName || "",
+        teamB: ev.teamBName || "",
+        teamAFlag: (ev.teamAFlag || "").replace("http://", "https://"),
+        teamBFlag: (ev.teamBFlag || "").replace("http://", "https://"),
+        eventName: ev.eventName || "",
+        isHot: status === "Live" ? "1" : "0",
+        Status: status,
+        startTime: startMs ? formatIvanFluxUtc(startMs) : `${ev.date || ""} ${ev.time || ""}`,
+        endTime: endMs ? formatIvanFluxUtc(endMs) : ""
+      },
+      channels_data: channelsData
+    };
+  });
+
+  return {
+    events: formattedEvents.filter(Boolean),
+    highlights: rawHighlights,
+    channels: rawChannels
+  };
+}
+
+function filterClientEvents(allEvents, lic) {
+  let list = allEvents;
+  const kw = (lic.matchFilter || "").trim().toLowerCase();
+  if (kw) {
+    const matched = allEvents.filter((e) => {
+      const hay = `${e.title} ${e.cat} ${e.eventInfo?.teamA} ${e.eventInfo?.teamB} ${e.eventInfo?.eventName}`.toLowerCase();
+      return hay.includes(kw);
+    });
+    // Prefer Live matches first, then Upcoming, then any matched
+    matched.sort((a, b) => {
+      const rank = (s) => (s === "Live" ? 0 : s === "Upcoming" ? 1 : 2);
+      return rank(a.eventInfo?.Status) - rank(b.eventInfo?.Status);
+    });
+    list = matched;
+  }
+  if (lic.maxEvents && lic.maxEvents > 0) {
+    list = list.slice(0, lic.maxEvents);
+  }
+  return list;
+}
+
+function buildClientPayload(lic, dataset, nowMs) {
   if (lic.status === "SUSPENDED") {
-    outputObj = {
+    return {
       status: "error",
       USERNAME: lic.username,
       message: "API License Suspended by Admin. Please contact support to reactivate.",
@@ -186,117 +361,92 @@ async function main() {
       highlights: [],
       channels: []
     };
-  } else if (lic.expiresAtMs && nowMs > lic.expiresAtMs) {
-    outputObj = {
+  }
+  if (lic.expiresAtMs && nowMs > lic.expiresAtMs) {
+    return {
       status: "error",
       USERNAME: lic.username,
+      PLAN: lic.planName,
       EXPIRES_AT: new Date(lic.expiresAtMs).toISOString(),
       DAYS_REMAINING: 0,
-      message: "API Subscription Expired (30 Days ended). Please renew your monthly plan.",
+      HOURS_REMAINING: 0,
+      message: `API Subscription Expired (${lic.planName}). Please contact admin to renew.`,
       events: [],
       highlights: [],
       channels: []
     };
-  } else {
-    const [evRaw, hlRaw, chRaw] = await Promise.all([
-      fetchUpstream("events.txt"),
-      fetchUpstream("highlights.txt"),
-      fetchUpstream("Categories.txt")
-    ]);
-    const rawEvents = JSON.parse(decryptPlayzPayload(evRaw));
-    const rawHighlights = JSON.parse(decryptPlayzPayload(hlRaw));
-    const rawChannels = JSON.parse(decryptPlayzPayload(chRaw));
-
-    let liveCount = 0;
-    let upcomingCount = 0;
-    let finishCount = 0;
-
-    const formattedEvents = await mapInBatches(rawEvents, 15, async (w, idx) => {
-      const ev = w.event ? JSON.parse(w.event) : w;
-      if (ev.visible === false) return null;
-      const startMs = parseUtcEpoch(ev.date, ev.time);
-      const durMs = Math.max(ev.duration || 240, 240) * 60000;
-      const endMs = startMs + durMs;
-      const status =
-        startMs > 0 && nowMs >= startMs - 900000 && nowMs <= endMs
-          ? "Live"
-          : startMs > nowMs
-          ? "Upcoming"
-          : "Finish";
-      if (status === "Live") liveCount++;
-      else if (status === "Upcoming") upcomingCount++;
-      else finishCount++;
-
-      let channelsData = [];
-      if (ev.links && status !== "Finish") {
-        try {
-          const sRaw = await fetchUpstream(ev.links);
-          const arr = JSON.parse(decryptPlayzPayload(sRaw));
-          channelsData = arr.map((item, sIdx) => {
-            const obj =
-              typeof item.link === "string" && item.link.trim().startsWith("{")
-                ? JSON.parse(item.link)
-                : item;
-            const fullLink = (obj.link || "").trim();
-            return {
-              title: obj.name || obj.title || `Server ${sIdx + 1}`,
-              link: fullLink.split("|")[0],
-              logo: obj.logo || "",
-              type: typeof obj.scheme === "number" ? obj.scheme : (fullLink.includes(".mpd") ? 0 : 1),
-              api: obj.api || obj.drmLicense || "",
-              tokenApi: obj.tokenApi || ""
-            };
-          });
-        } catch {}
-      }
-
-      return {
-        id: idx + 1,
-        title: ev.eventName || "Live Match",
-        image: (ev.eventLogo || "").replace("http://", "https://"),
-        cat: ev.category || "Sports",
-        eventInfo: {
-          teamA: ev.teamAName || "",
-          teamB: ev.teamBName || "",
-          teamAFlag: (ev.teamAFlag || "").replace("http://", "https://"),
-          teamBFlag: (ev.teamBFlag || "").replace("http://", "https://"),
-          eventName: ev.eventName || "",
-          isHot: status === "Live" ? "1" : "0",
-          Status: status,
-          startTime: startMs ? formatIvanFluxUtc(startMs) : `${ev.date || ""} ${ev.time || ""}`,
-          endTime: endMs ? formatIvanFluxUtc(endMs) : ""
-        },
-        channels_data: channelsData
-      };
-    });
-
-    const daysRemaining = lic.expiresAtMs
-      ? Math.max(0, Math.ceil((lic.expiresAtMs - nowMs) / 86400000))
-      : 30;
-    const updatedStr = formatIvanFluxUtc(nowMs);
-
-    outputObj = {
-      NAME: `${lic.clientAppTitle} API (Auto Updated)`,
-      USERNAME: lic.username,
-      PLAN: lic.planName,
-      EXPIRES_AT: lic.expiresAtMs ? new Date(lic.expiresAtMs).toISOString() : "Lifetime",
-      DAYS_REMAINING: daysRemaining,
-      "Last update time": updatedStr,
-      LastUpdateTime: updatedStr,
-      Live: String(liveCount).padStart(2, "0"),
-      Upcoming: String(upcomingCount).padStart(2, "0"),
-      Finish: String(finishCount).padStart(2, "0"),
-      events: formattedEvents.filter(Boolean),
-      highlights: rawHighlights,
-      channels: rawChannels
-    };
   }
 
-  const jsonStr = JSON.stringify(outputObj, null, 2);
-  fs.writeFileSync(path.join(outDir, "user.json"), jsonStr);
-  fs.writeFileSync(path.join(outDir, "user"), jsonStr);
-  fs.writeFileSync(path.resolve("_site/index.html"), `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PlayLive API</title></head><body style="background:#000;color:#10b981;font-family:monospace;padding:20px;"><h2>PlayLive API Active</h2><p>Endpoint: <a style="color:#38bdf8" href="./api/v1/user.json">/api/v1/user.json</a></p></body></html>`);
-  console.log(`Generated ATV API JSON (${Buffer.byteLength(jsonStr)} bytes), events=${outputObj.events?.length || 0}, status=${lic.status}`);
+  const events = filterClientEvents(dataset.events, lic);
+  let liveCount = 0;
+  let upcomingCount = 0;
+  let finishCount = 0;
+  for (const ev of events) {
+    const st = ev.eventInfo?.Status;
+    if (st === "Live") liveCount++;
+    else if (st === "Upcoming") upcomingCount++;
+    else finishCount++;
+  }
+
+  const remainingMs = lic.expiresAtMs ? Math.max(0, lic.expiresAtMs - nowMs) : 30 * 86400000;
+  const daysRemaining = Math.ceil(remainingMs / 86400000);
+  const hoursRemaining = Math.ceil(remainingMs / 3600000);
+  const updatedStr = formatIvanFluxUtc(nowMs);
+
+  return {
+    NAME: `${lic.clientAppTitle} API (Auto Updated)`,
+    USERNAME: lic.username,
+    PLAN: lic.planName,
+    EXPIRES_AT: lic.expiresAtMs ? new Date(lic.expiresAtMs).toISOString() : "Lifetime",
+    DAYS_REMAINING: daysRemaining,
+    HOURS_REMAINING: hoursRemaining,
+    "Last update time": updatedStr,
+    LastUpdateTime: updatedStr,
+    Live: String(liveCount).padStart(2, "0"),
+    Upcoming: String(upcomingCount).padStart(2, "0"),
+    Finish: String(finishCount).padStart(2, "0"),
+    events,
+    highlights: lic.includeHighlights ? dataset.highlights : [],
+    channels: lic.includeChannels ? dataset.channels : []
+  };
+}
+
+async function main() {
+  const outDir = path.resolve("_site/api/v1");
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const clients = loadAndUpdateClients();
+  const effectiveClients = await Promise.all(clients.map((c) => resolveEffectiveLicense(c)));
+  const nowMs = Date.now();
+
+  const needsDataset = effectiveClients.some(
+    (lic) => lic.status !== "SUSPENDED" && (!lic.expiresAtMs || nowMs <= lic.expiresAtMs)
+  );
+  const dataset = needsDataset
+    ? await fetchLiveDataset(nowMs)
+    : { events: [], highlights: [], channels: [] };
+
+  for (const lic of effectiveClients) {
+    const payload = buildClientPayload(lic, dataset, nowMs);
+    const jsonStr = JSON.stringify(payload, null, 2);
+
+    fs.writeFileSync(path.join(outDir, `${lic.username}.json`), jsonStr);
+    fs.writeFileSync(path.join(outDir, `${lic.username}`), jsonStr);
+
+    if (lic.username === "ATV") {
+      fs.writeFileSync(path.join(outDir, "user.json"), jsonStr);
+      fs.writeFileSync(path.join(outDir, "user"), jsonStr);
+    }
+
+    console.log(
+      `Client [${lic.username}] plan="${lic.planName}" status=${lic.status} filter="${lic.matchFilter || "*"}" events=${payload.events?.length || 0} bytes=${Buffer.byteLength(jsonStr)}`
+    );
+  }
+
+  fs.writeFileSync(
+    path.resolve("_site/index.html"),
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PlayLive API</title></head><body style="background:#000;color:#10b981;font-family:monospace;padding:20px;"><h2>PlayLive API Active</h2><p>Default Endpoint: <a style="color:#38bdf8" href="./api/v1/user.json?username=ATV">/api/v1/user.json?username=ATV</a></p></body></html>`
+  );
 }
 
 main().catch((err) => {
