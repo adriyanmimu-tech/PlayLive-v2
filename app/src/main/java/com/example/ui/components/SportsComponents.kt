@@ -318,8 +318,15 @@ enum class NavTab(val label: String, val icon: ImageVector, val showInBottomBar:
 @Composable
 fun BottomSportsNavBar(
     selectedTab: NavTab,
-    onTabSelected: (NavTab) -> Unit
+    onTabSelected: (NavTab) -> Unit,
+    accentTheme: String = "CYAN_NEON"
 ) {
+    val activeAccent = when (accentTheme.uppercase()) {
+        "GOLD_VIP" -> GoldYellow
+        "CRICKET_GREEN" -> LiveGreen
+        "FOOTBALL_RED" -> LiveRed
+        else -> CyanAccent
+    }
     val visibleTabs = remember { NavTab.values().filter { it.showInBottomBar } }
     val infiniteTransition = rememberInfiniteTransition(label = "live_nav_pulse")
     val livePulseAlpha by infiniteTransition.animateFloat(
@@ -416,7 +423,7 @@ fun BottomSportsNavBar(
                                                 listOf(
                                                     Color.White.copy(alpha = 0.92f),
                                                     LiveRed.copy(alpha = 0.90f),
-                                                    CyanAccent.copy(alpha = 0.70f)
+                                                    activeAccent.copy(alpha = 0.70f)
                                                 )
                                             } else {
                                                 listOf(
@@ -525,7 +532,7 @@ fun BottomSportsNavBar(
                         }
                     } else {
                         // Realistic 3D Side Buttons (Channels, Categories, Highlights, Saved)
-                        val activeNeon = CyanAccent
+                        val activeNeon = activeAccent
                         val inactiveGrey = Color.White.copy(alpha = 0.72f)
 
                         Box(
@@ -538,7 +545,7 @@ fun BottomSportsNavBar(
                                     if (isSelected) {
                                         Brush.verticalGradient(
                                             colors = listOf(
-                                                CyanAccent.copy(alpha = 0.55f),
+                                                activeAccent.copy(alpha = 0.55f),
                                                 Color(0xFF061524)
                                             )
                                         )
@@ -583,8 +590,8 @@ fun BottomSportsNavBar(
                                             colors = if (isSelected) {
                                                 listOf(
                                                     Color.White.copy(alpha = 0.85f),
-                                                    CyanAccent.copy(alpha = 0.70f),
-                                                    CyanAccent.copy(alpha = 0.25f)
+                                                    activeAccent.copy(alpha = 0.70f),
+                                                    activeAccent.copy(alpha = 0.25f)
                                                 )
                                             } else {
                                                 listOf(

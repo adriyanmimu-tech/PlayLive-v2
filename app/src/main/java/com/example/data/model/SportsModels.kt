@@ -87,9 +87,9 @@ data class UnmappedAssociationNotice(
 
 data class AppConfig(
     val appTitle: String = "PLAYLIVE",
-    val version: String = "9.0",
-    val latestVersion: String = "9.0",
-    val updateDownloadUrl: String = "https://tmpfiles.org/dl/wEA3WtY6DXyD/playlive-apk.zip",
+    val version: String = "2.2.0",
+    val latestVersion: String = "2.2.0",
+    val updateDownloadUrl: String = "https://github.com/adriyanmimu-tech/Play/releases/latest",
     val updateReleaseNotes: String = "নতুন আল্ট্রা-ফাস্ট সার্ভার, বাফার-ফ্রি স্ট্রিমিং এবং নতুন UI আপডেট যুক্ত করা হয়েছে।",
     val forceUpdate: Boolean = false,
     val heroBannerVisible: Boolean = true,
@@ -116,7 +116,7 @@ data class AppConfig(
     val clientLicenseMessage: String = ""
 ) {
     companion object {
-        const val INSTALLED_APP_VERSION = "9.0"
+        const val INSTALLED_APP_VERSION = "2.2.0"
         // Empty = Master Owner APK (never expires). Set a buyer's "plv_live_..." key here when building a Client APK!
         const val DEFAULT_CLIENT_API_KEY = ""
         val DEFAULT_ENABLED_FOOTBALL_LEAGUES: Set<String> = setOf(

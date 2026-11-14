@@ -252,11 +252,35 @@ fun FootballLiveTvApp(
     var showUpdateDialog by remember { mutableStateOf(false) }
     var dismissedUpdateVersion by remember { mutableStateOf("") }
 
+    val activeThemeColor = remember(config.accentTheme) {
+        when (config.accentTheme.uppercase()) {
+            "GOLD_VIP" -> GoldYellow
+            "CRICKET_GREEN" -> Color(0xFF22C55E)
+            "FOOTBALL_RED" -> Color(0xFFF43F5E)
+            else -> CyanAccent
+        }
+    }
+
     val hasUpdateAvailable = remember(config.latestVersion, config.updateDownloadUrl) {
-        val targetVer = config.latestVersion.trim()
-        targetVer.isNotBlank() &&
-            targetVer != AppConfig.INSTALLED_APP_VERSION &&
-            config.updateDownloadUrl.isNotBlank()
+        val targetVer = config.latestVersion.trim().removePrefix("v").removePrefix("V")
+        val installedVer = AppConfig.INSTALLED_APP_VERSION.trim().removePrefix("v").removePrefix("V")
+        fun parseVer(v: String): List<Int> = v.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val isNewer = if (targetVer.isBlank() || targetVer == installedVer) {
+            false
+        } else {
+            val t = parseVer(targetVer)
+            val c = parseVer(installedVer)
+            val maxLen = maxOf(t.size, c.size)
+            var newer = false
+            for (i in 0 until maxLen) {
+                val tv = t.getOrElse(i) { 0 }
+                val cv = c.getOrElse(i) { 0 }
+                if (tv > cv) { newer = true; break }
+                if (tv < cv) { newer = false; break }
+            }
+            newer
+        }
+        isNewer && config.updateDownloadUrl.isNotBlank()
     }
 
     LaunchedEffect(hasUpdateAvailable, config.latestVersion, config.forceUpdate) {
@@ -656,8 +680,8 @@ fun FootballLiveTvApp(
                             accentTheme = config.accentTheme
                         )
 
-                        // Announcement Banner (Frosted White Glass)
-                        if (selectedTab != NavTab.LIVE_EVENTS && selectedTab != NavTab.HIGHLIGHTS && showAnnouncementBanner && config.announcement.isNotBlank()) {
+                        // Announcement Banner (Frosted White Glass) — visible on all tabs when non-blank
+                        if (showAnnouncementBanner && config.announcement.isNotBlank()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -821,7 +845,8 @@ fun FootballLiveTvApp(
 
                         BottomSportsNavBar(
                             selectedTab = selectedTab,
-                            onTabSelected = { selectedTab = it }
+                            onTabSelected = { selectedTab = it },
+                            accentTheme = config.accentTheme
                         )
                     }
                 },
@@ -833,12 +858,12 @@ fun FootballLiveTvApp(
                         .background(Color.Black)
                         .padding(padding)
                 ) {
-                    // Deep Pitch-Black Background with subtle Aurora edge glow so black background is clearly visible
+                    // Deep Pitch-Black Background with subtle Aurora edge glow synced to Admin accentTheme
                     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                         drawCircle(
                             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                                 colors = listOf(
-                                    CyanAccent.copy(alpha = 0.06f),
+                                    activeThemeColor.copy(alpha = 0.08f),
                                     Color.Transparent
                                 ),
                                 center = androidx.compose.ui.geometry.Offset(size.width * 0.15f, size.height * 0.12f),
@@ -1168,9 +1193,7 @@ fun FootballLiveTvApp(
 
     // Modal: In-App Online Update & Live UI Sync Dialog (Mirror Glassmorphism)
     if (showUpdateDialog || (hasUpdateAvailable && config.forceUpdate)) {
-        val isNewVersionAvailable = config.latestVersion.isNotBlank() &&
-            config.latestVersion.trim() != AppConfig.INSTALLED_APP_VERSION &&
-            config.updateDownloadUrl.isNotBlank()
+        val isNewVersionAvailable = hasUpdateAvailable
 
         AlertDialog(
             onDismissRequest = {
@@ -1263,12 +1286,6 @@ fun FootballLiveTvApp(
     // Modal: Promotional Match Poster Popup (Controlled Live from Admin Panel)
     var dismissedPromoKey by remember { mutableStateOf("") }
     val currentPromoKey = "${config.promoPopupTitle}_${config.promoPopupImageUrl}_${config.promoPopupStreamUrl}"
-    val activeThemeColor = when (config.accentTheme.uppercase()) {
-        "GOLD_VIP" -> GoldYellow
-        "CRICKET_GREEN" -> Color(0xFF22C55E)
-        "FOOTBALL_RED" -> Color(0xFFF43F5E)
-        else -> CyanAccent
-    }
 
     if (config.promoPopupEnabled && config.promoPopupTitle.isNotBlank() && dismissedPromoKey != currentPromoKey) {
         AlertDialog(

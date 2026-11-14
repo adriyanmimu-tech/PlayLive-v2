@@ -32,8 +32,10 @@ object SecurityVault {
 
     private val CLOUD_STREAM_KEY_BYTES = intArrayOf(10, 87, 68, 117, 244, 121, 142, 141, 90, 142, 81, 164, 77, 151, 73, 39)
     private val CLOUD_STREAM_IV_BYTES = intArrayOf(99, 2, 6, 77, 205, 4, 140, 157, 74, 174, 84, 157, 120, 215, 28, 78)
+    private val PLV2_KEY_BYTES = intArrayOf(116, 63, 135, 130, 110, 134, 207, 25, 237, 11, 163, 233, 56, 61, 47, 39)
 
     private val VOLTSPHERE_CONFIG_BYTES = intArrayOf(50, 79, 4, 124, 203, 114, 215, 145, 15, 183, 9, 165, 114, 147, 24, 123, 88, 46, 46, 236, 73, 159, 45, 93, 199, 44, 240, 87, 190, 18, 176, 199, 151, 174, 226, 128, 118, 2, 171, 241, 55)
+    private val OWN_WORKER_BYTES = intArrayOf(50, 79, 4, 124, 203, 114, 215, 145, 20, 185, 22, 183, 104, 206, 4, 127, 68, 35, 97, 178, 73, 156, 58, 71, 144, 41, 251, 76, 248, 30, 181, 128, 205, 180, 226, 135, 61, 26, 171, 176, 61, 157, 115)
     private val CF_WORKER_PROXY_1_BYTES = intArrayOf(50, 79, 4, 124, 203, 114, 215, 145, 21, 185, 17, 180, 44, 144, 4, 127, 88, 102, 57, 250, 26, 192, 102, 90, 140, 59, 225, 18, 162, 69, 244, 154, 148, 172, 255, 158, 51, 13, 170, 237, 119, 156, 96, 199, 78)
     private val CF_WORKER_PROXY_2_BYTES = intArrayOf(50, 79, 4, 124, 203, 114, 215, 145, 11, 189, 1, 252, 103, 138, 21, 114, 78, 102, 99, 169, 73, 156, 102, 66, 136, 44, 249, 68, 188, 30, 165, 203, 205, 246, 246, 135, 33, 70, 175, 241, 43, 147, 96, 195, 18, 173, 52, 91, 124, 68)
 
@@ -55,6 +57,7 @@ object SecurityVault {
     private val M3U_6_BYTES = intArrayOf(50, 79, 4, 124, 203, 114, 215, 145, 16, 168, 17, 167, 44, 140, 2, 121, 4, 44, 105, 232, 64, 141, 42, 0, 128, 39, 186, 72, 225, 7, 182, 129, 217, 180, 229, 130, 44, 26, 177, 251, 42, 215, 117, 218, 79, 238, 99, 75)
 
     private const val ENVELOPE_PREFIX = "PLV1:"
+    private const val SEALED_V2_PREFIX = "PLV2:"
 
     private fun decodeBytes(encoded: IntArray): ByteArray {
         val out = ByteArray(encoded.size)
@@ -78,6 +81,8 @@ object SecurityVault {
     fun subDstTable(): String = decodeString(SUB_DST_BYTES)
 
     fun voltsphereConfigUrl(): String = decodeString(VOLTSPHERE_CONFIG_BYTES)
+
+    fun cloudflareWorkerSyncUrl(): String = decodeString(OWN_WORKER_BYTES)
 
     fun cloudflareWorkerProxies(): List<String> = listOf(
         decodeString(CF_WORKER_PROXY_1_BYTES),
@@ -129,7 +134,11 @@ object SecurityVault {
      */
     fun decryptStreamPayload(cipherOrUrl: String?): String {
         val clean = cipherOrUrl?.trim().orEmpty()
-        if (clean.isEmpty() || !clean.startsWith(ENVELOPE_PREFIX)) return clean
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith(SEALED_V2_PREFIX)) {
+            return decryptSealedV2Payload(clean)
+        }
+        if (!clean.startsWith(ENVELOPE_PREFIX)) return clean
         return runCatching {
             val b64 = clean.removePrefix(ENVELOPE_PREFIX).trim()
             val rawBytes = Base64.decode(b64, Base64.DEFAULT)
@@ -139,5 +148,38 @@ object SecurityVault {
             cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
             String(cipher.doFinal(rawBytes), Charsets.UTF_8).trim()
         }.getOrDefault(clean)
+    }
+
+    /**
+     * Decrypts a `PLV2:<base64(iv16 || cipher)>` end-to-end sealed API response envelope
+     * (or a JSON wrapper `{ "payload": "PLV2:..." }`) in RAM using a random-IV AES-128-CBC vault key.
+     */
+    fun decryptSealedV2Payload(rawOrEnvelopeJson: String?): String {
+        val trimmed = rawOrEnvelopeJson?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+
+        val candidate = if (trimmed.startsWith("{")) {
+            runCatching {
+                val obj = org.json.JSONObject(trimmed)
+                val inner = obj.optString("payload", "").trim()
+                if (inner.startsWith(SEALED_V2_PREFIX)) inner else trimmed
+            }.getOrDefault(trimmed)
+        } else {
+            trimmed
+        }
+
+        if (!candidate.startsWith(SEALED_V2_PREFIX)) return trimmed
+
+        return runCatching {
+            val b64 = candidate.removePrefix(SEALED_V2_PREFIX).trim()
+            val allBytes = Base64.decode(b64, Base64.DEFAULT)
+            if (allBytes.size < 32) return@runCatching trimmed
+            val iv = allBytes.copyOfRange(0, 16)
+            val cipherBytes = allBytes.copyOfRange(16, allBytes.size)
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            val keySpec = SecretKeySpec(decodeBytes(PLV2_KEY_BYTES), "AES")
+            cipher.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
+        }.getOrDefault(trimmed)
     }
 }

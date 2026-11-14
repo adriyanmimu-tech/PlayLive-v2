@@ -1244,7 +1244,10 @@ class ExoPlayerManager(private val context: Context) {
         return DrmSessionManagerProvider {
             try {
                 val callback = HttpMediaDrmCallback(license, httpDataSourceFactory)
-                val uuid = if (spec.drmScheme?.contains("clearkey", ignoreCase = true) == true) {
+                val uuid = if (
+                    spec.drmScheme?.contains("clearkey", ignoreCase = true) == true ||
+                    license.contains("/v1/drm", ignoreCase = true)
+                ) {
                     C.CLEARKEY_UUID
                 } else {
                     C.WIDEVINE_UUID
