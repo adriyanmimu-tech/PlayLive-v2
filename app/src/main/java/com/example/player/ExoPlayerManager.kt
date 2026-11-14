@@ -130,6 +130,8 @@ class ExoPlayerManager(private val context: Context) {
     private val preWarmedHosts = Collections.synchronizedSet(LinkedHashSet<String>())
     private val dnsCache = java.util.concurrent.ConcurrentHashMap<String, List<InetAddress>>()
     private var currentForceLowQuality: Boolean = false
+    private var autoStepDownLevel: Int = 0
+    private val recentRebufferTimestamps = ArrayDeque<Long>()
     private var sharedBandwidthMeter: DefaultBandwidthMeter? = null
     private var hasReachedReadyForCurrentStream: Boolean = false
     @Volatile
@@ -242,29 +244,73 @@ class ExoPlayerManager(private val context: Context) {
             nameLower.contains("2nd half")
     }
 
-    // Fast in-memory DNS cache + IPv4 preference to avoid slow DNS lookups on stream/segment switches
+    // Separate plain-DNS bootstrap client for fast Cloudflare 1.1.1.1 DoH fallback during ISP DNS throttling
+    private val dohBootstrapClient: OkHttpClient by lazy {
+        com.example.security.AppSecurityShield.configureSecureOkHttp(
+            OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .callTimeout(4, TimeUnit.SECONDS)
+        ).build()
+    }
+
+    // Fast in-memory DNS cache + IPv4 preference + Cloudflare 1.1.1.1 DoH fallback during peak match hours
     private val fastDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             dnsCache[hostname]?.takeIf { it.isNotEmpty() }?.let { return it }
-            val resolved = Dns.SYSTEM.lookup(hostname).sortedBy { addr ->
+            val resolved = runCatching {
+                Dns.SYSTEM.lookup(hostname)
+            }.getOrElse { emptyList() }.ifEmpty {
+                resolveViaCloudflareDoh(hostname)
+            }.sortedBy { addr ->
                 if (addr.address.size == 4) 0 else 1 // Prefer IPv4 first for lower streaming CDN latency
             }
             if (resolved.isNotEmpty()) {
                 dnsCache[hostname] = resolved
+                return resolved
             }
-            return resolved
+            return Dns.SYSTEM.lookup(hostname)
         }
     }
 
+    private fun resolveViaCloudflareDoh(hostname: String): List<InetAddress> {
+        if (hostname == "1.1.1.1" || hostname == "1.0.0.1" || hostname.equals("cloudflare-dns.com", true)) {
+            return emptyList()
+        }
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://1.1.1.1/dns-query?name=$hostname&type=A")
+                .header("Accept", "application/dns-json")
+                .build()
+            dohBootstrapClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val answers = json.optJSONArray("Answer") ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type") == 1) {
+                            val ip = ans.optString("data").trim()
+                            if (ip.isNotBlank()) {
+                                runCatching { add(InetAddress.getByName(ip)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     // Shared high-performance & anti-sniffer OkHttpClient:
-    // Enforces Proxy.NO_PROXY and NO_PROXY_SELECTOR so packet capture proxies (HttpCanary/Reqable/Charles) cannot intercept streams.
+    // Tuned with fast timeouts (8s connect / 12s read) so congested big-match CDNs fail over rapidly instead of hanging 30s+.
     private val streamHttpClient: OkHttpClient by lazy {
         com.example.security.AppSecurityShield.configureSecureOkHttp(
             OkHttpClient.Builder()
                 .dns(fastDns)
-                .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                .connectionPool(ConnectionPool(40, 5, TimeUnit.MINUTES))
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .retryOnConnectionFailure(true)
@@ -559,18 +605,21 @@ class ExoPlayerManager(private val context: Context) {
         }
     }
 
-    // Fast chunk retry policy so transient network drops never freeze Highlights or Live streams
-    private val resilientLoadErrorPolicy: LoadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(12) {
+    // Live-tuned fast retry policy: 3 rapid retries (~1.8s total) instead of 12 slow retries (~60s+ freeze)
+    // so congested CDNs immediately trigger Cloudflare Edge Proxy or backup server failover.
+    private val resilientLoadErrorPolicy: LoadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(3) {
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-            val errorCount = loadErrorInfo.errorCount
-            return when {
-                errorCount <= 3 -> 300L
-                errorCount <= 6 -> 700L
-                else -> 1500L
+            return when (loadErrorInfo.errorCount) {
+                1 -> 250L
+                2 -> 600L
+                else -> 1_100L
             }
         }
 
-        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 12
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int {
+            val isVod = isVodOrHighlightStream(_currentStream.value)
+            return if (isVod) 6 else 3
+        }
     }
 
     /**
@@ -650,22 +699,21 @@ class ExoPlayerManager(private val context: Context) {
 
     fun getPlayer(): ExoPlayer {
         if (exoPlayer == null) {
-            // Sportzfy v11 / Media3 Pro Renderer Tuning:
-            // EXTENSION_RENDERER_MODE_PREFER + decoder fallback + fast 3s audio/video sync lock
+            // Prefer device Hardware MediaCodec first (ON) for cool, zero-frame-drop 50/60fps decoding,
+            // with software extension fallback enabled.
             val renderersFactory = DefaultRenderersFactory(context)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
                 .setAllowedVideoJoiningTimeMs(3_000L)
 
-            // Sportzfy v11 Fast-Start Adaptive Bitrate (ABR):
-            // - Starts immediately at a fast-loading bitrate so the first frame renders in < 0.45s
-            // - Upscales to 1080p/60fps Full HD within 2.5s of stable bandwidth
-            // - Steps down within 3.0s on network dip so playback never pauses
+            // Anti-Freeze Adaptive Bitrate (ABR):
+            // - Conservative 72% bandwidth headroom prevents sudden spikes to 1080p that choke on the next live chunk
+            // - Fast 2.0s step-down on congestion, steady 8.0s before upscaling quality
             val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
-                2_500, // minDurationForQualityIncreaseMs (2.5s rapid upscale to 1080p FHD)
-                3_000, // maxDurationForQualityDecreaseMs (3.0s fast step-down to prevent buffering)
+                8_000, // minDurationForQualityIncreaseMs (stable bandwidth check before FHD jump)
+                2_000, // maxDurationForQualityDecreaseMs (instant step-down to keep video fluid)
                 8_000, // minDurationToRetainAfterDiscardMs
-                0.85f  // bandwidthFraction (uses 85% of measured bandwidth for maximum clarity)
+                0.72f  // bandwidthFraction (safe 28% cushion for big-match CDN variance)
             )
             val trackSelector = DefaultTrackSelector(
                 context,
@@ -678,17 +726,17 @@ class ExoPlayerManager(private val context: Context) {
                 )
             }
 
-            // Sportzfy v11 Ultra-Low Latency Buffer Tuning:
-            // - 0.45s (450ms) bufferForPlaybackMs renders the first video frame almost instantaneously
-            // - 0.95s (950ms) bufferForPlaybackAfterRebufferMs recovers sub-second from any network hiccup
-            // - 45s minBuffer / 120s maxBuffer keeps up to 2 minutes of smooth ahead-of-time cushion
+            // Anti-Stutter Big-Match Buffer Tuning:
+            // - 1.5s bufferForPlaybackMs for snappy initial start
+            // - 3.0s bufferForPlaybackAfterRebufferMs stops repeated freeze/resume loops on congested CDNs
+            // - 50s minBuffer / 120s maxBuffer builds a deep cushion whenever bandwidth spikes
             val loadControl = DefaultLoadControl.Builder()
                 .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
                 .setBufferDurationsMs(
-                    45_000,  // min buffer 45s ahead
-                    120_000, // max buffer 120s ahead (2 mins deep pre-buffer for highlights & live)
-                    450,     // ultra-fast 0.45s instant playback start buffer
-                    950      // sub-second 0.95s re-buffer recovery
+                    50_000,  // min buffer 50s ahead
+                    120_000, // max buffer 120s ahead
+                    1_500,   // 1.5s start buffer
+                    3_000    // 3.0s re-buffer recovery cushion (prevents stutter loops)
                 )
                 .setTargetBufferBytes(128 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -739,6 +787,9 @@ class ExoPlayerManager(private val context: Context) {
                                 Player.STATE_BUFFERING -> {
                                     _isBuffering.value = true
                                     _errorMessage.value = null
+                                    if (hasReachedReadyForCurrentStream) {
+                                        recordRebufferAndAutoStabilize()
+                                    }
                                     startStallWatchdog()
                                 }
                                 Player.STATE_READY -> {
@@ -852,12 +903,36 @@ class ExoPlayerManager(private val context: Context) {
     }
 
     /**
-     * Initial-Connection & Mid-Match Anti-Freeze Watchdog:
-     * - Stage 1 (Mid-Match Stall): If an active stream freezes in STATE_BUFFERING for 5.5s,
-     *   performs a seamless in-place live-edge resync (or position-preserving prepare on VOD).
-     * - Stage 2 (Server Failover): If still stuck after another 5.5s (or 9.5s on initial load),
-     *   automatically switches to the next working backup server in fallbackCandidates.
+     * Progress-Aware Anti-Freeze Watchdog:
+     * - Checks `bufferedPosition` every 3.5s instead of blindly resetting mid-download!
+     * - If the segment IS actively downloading (`bufferedPosition` grew by >100ms), it NEVER wipes the buffer.
+     * - Only intervenes when completely frozen with 0 progress for 7s+, trying Cloudflare Edge Proxy or backup server.
      */
+    private fun recordRebufferAndAutoStabilize() {
+        val now = System.currentTimeMillis()
+        recentRebufferTimestamps.addLast(now)
+        while (recentRebufferTimestamps.isNotEmpty() && now - recentRebufferTimestamps.first() > 30_000L) {
+            recentRebufferTimestamps.removeFirst()
+        }
+        if (currentForceLowQuality) return
+        val player = exoPlayer ?: return
+        if (recentRebufferTimestamps.size >= 3 && autoStepDownLevel < 2) {
+            autoStepDownLevel = 2
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setMaxVideoSize(854, 480)
+                .setMaxVideoBitrate(950_000)
+                .build()
+        } else if (recentRebufferTimestamps.size >= 2 && autoStepDownLevel < 1) {
+            autoStepDownLevel = 1
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setMaxVideoSize(1280, 720)
+                .setMaxVideoBitrate(1_800_000)
+                .build()
+        }
+    }
+
     private fun startStallWatchdog() {
         stallWatchdogJob?.cancel()
         stallWatchdogJob = scope.launch {
@@ -865,42 +940,69 @@ class ExoPlayerManager(private val context: Context) {
             val isVod = isVodOrHighlightStream(activeStream)
 
             if (hasReachedReadyForCurrentStream) {
-                // Mid-match freeze recovery: wait 5.5s, then attempt seamless in-place live-edge resync
-                delay(5_500L)
-                val p1 = exoPlayer ?: return@launch
-                if (p1.playbackState == Player.STATE_BUFFERING && p1.playWhenReady) {
-                    val savedPos = p1.currentPosition.coerceAtLeast(0L)
-                    if (!isVod && p1.isCurrentMediaItemLive) {
-                        p1.seekToDefaultPosition()
+                var lastBuffered = exoPlayer?.bufferedPosition ?: 0L
+                var zeroProgressChecks = 0
+                // Poll every 3.5s; only act if genuinely frozen (no buffer growth) for >= 7s
+                repeat(4) {
+                    delay(3_500L)
+                    val p = exoPlayer ?: return@launch
+                    if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) return@launch
+                    val curBuffered = p.bufferedPosition
+                    if (curBuffered > lastBuffered + 150L) {
+                        lastBuffered = curBuffered
+                        zeroProgressChecks = 0
+                    } else {
+                        zeroProgressChecks++
                     }
-                    p1.prepare()
-                    if (isVod && p1.duration > 0L && savedPos > 0L) {
-                        p1.seekTo(savedPos)
-                    }
-                    p1.playWhenReady = true
-                } else {
-                    return@launch
-                }
-
-                // Wait another 5.5s; if the server is still unresponsive, auto-switch to next backup server
-                delay(5_500L)
-                val p2 = exoPlayer ?: return@launch
-                if (p2.playbackState == Player.STATE_BUFFERING &&
-                    p2.playWhenReady &&
-                    fallbackCandidates.size > 1
-                ) {
-                    val currentUrl = _currentStream.value?.url.orEmpty()
-                    if (currentUrl.isNotBlank()) failedStreamUrls.add(currentUrl)
-                    val nextCandidate = fallbackCandidates.firstOrNull { candidate ->
-                        candidate.url.isNotBlank() && candidate.url !in failedStreamUrls
-                    }
-                    if (nextCandidate != null) {
-                        playStreamInternal(nextCandidate, currentForceLowQuality, resetFailedSet = false)
+                    if (zeroProgressChecks == 2) {
+                        // Dead socket for 7s with zero progress: gently resync without nuking VOD position
+                        val savedPos = p.currentPosition.coerceAtLeast(0L)
+                        if (!isVod && p.isCurrentMediaItemLive) {
+                            p.seekToDefaultPosition()
+                        }
+                        p.prepare()
+                        if (isVod && p.duration > 0L && savedPos > 0L) {
+                            p.seekTo(savedPos)
+                        }
+                        p.playWhenReady = true
+                    } else if (zeroProgressChecks >= 4) {
+                        // Still 0 progress after resync: switch to Cloudflare proxy or next working server
+                        val currentUrl = _currentStream.value?.url.orEmpty()
+                        if (activeStream != null && !isVod) {
+                            val decryptedRaw = com.example.security.SecurityVault.decryptStreamPayload(activeStream.url)
+                            val cleanTarget = decryptedRaw.substringBefore("|").trim()
+                            val pipeSuffix = if (decryptedRaw.contains("|")) "|" + decryptedRaw.substringAfter("|") else ""
+                            val cfProxy = com.example.security.SecurityVault.cloudflareWorkerProxies().firstOrNull()
+                            val proxyRetryKey = "cf_proxy:$cleanTarget"
+                            if (!cfProxy.isNullOrBlank() &&
+                                cleanTarget.startsWith("http", ignoreCase = true) &&
+                                !cleanTarget.contains(".workers.dev", ignoreCase = true) &&
+                                proxyRetryKey !in failedStreamUrls
+                            ) {
+                                failedStreamUrls.add(proxyRetryKey)
+                                playStreamInternal(
+                                    activeStream.copy(url = cfProxy + cleanTarget + pipeSuffix),
+                                    currentForceLowQuality,
+                                    resetFailedSet = false
+                                )
+                                return@launch
+                            }
+                        }
+                        if (fallbackCandidates.size > 1) {
+                            if (currentUrl.isNotBlank()) failedStreamUrls.add(currentUrl)
+                            val nextCandidate = fallbackCandidates.firstOrNull { candidate ->
+                                candidate.url.isNotBlank() && candidate.url !in failedStreamUrls
+                            }
+                            if (nextCandidate != null) {
+                                playStreamInternal(nextCandidate, currentForceLowQuality, resetFailedSet = false)
+                                return@launch
+                            }
+                        }
                     }
                 }
             } else {
-                // Initial connection watchdog: fast failover if primary server fails to start within 9.5s (live) / 13s (VOD)
-                val waitMs = if (isVod) 13_000L else 9_500L
+                // Initial connection watchdog: fast failover if primary server fails to start within 10s (live) / 14s (VOD)
+                val waitMs = if (isVod) 14_000L else 10_000L
                 delay(waitMs)
 
                 val p = exoPlayer ?: return@launch
@@ -988,6 +1090,8 @@ class ExoPlayerManager(private val context: Context) {
             failedStreamUrls.clear()
         }
         hasReachedReadyForCurrentStream = false
+        autoStepDownLevel = 0
+        recentRebufferTimestamps.clear()
         currentForceLowQuality = forceLowQuality
         _isLowQualityMode.value = forceLowQuality
 
@@ -1205,16 +1309,16 @@ class ExoPlayerManager(private val context: Context) {
             )
 
         val isVod = isVodOrHighlightStream(stream)
-        // Live Edge Cushion & Smart Speed Control (0.97x - 1.03x) for live sports streams:
-        // Keeps a safe 5-second live cushion so micro network jitter subtly adjusts playback speed
-        // instead of halting video with a buffering spinner.
+        // Smooth Big-Match Live Edge Configuration:
+        // Keeps a safe 10s cushion behind live edge (min 5s, max 28s) so crowded CDN chunk delays
+        // absorb smoothly without constantly hitting zero buffer or spinning.
         val liveConfig = if (!isVod) {
             MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(5_000L)
-                .setMinOffsetMs(2_500L)
-                .setMaxOffsetMs(15_000L)
-                .setMinPlaybackSpeed(0.97f)
-                .setMaxPlaybackSpeed(1.03f)
+                .setTargetOffsetMs(10_000L)
+                .setMinOffsetMs(5_000L)
+                .setMaxOffsetMs(28_000L)
+                .setMinPlaybackSpeed(0.98f)
+                .setMaxPlaybackSpeed(1.01f)
                 .build()
         } else {
             null

@@ -139,11 +139,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.${{ github.run_number }}
-          name: "Sports Live APK v1.1.${{ github.run_number }}"
+          tag_name: v2.2.0-b${{ github.run_number }}
+          name: "PlayLive APK v2.2.0 (Build #${{ github.run_number }})"
           body: |
-            ### 📺 Sports Live - Automated APK Build
-            - **Sports-Live-Release.apk**: Signed Release APK (Ready to install)
+            ### 📺 PlayLive v2.2.0 — Automated APK Build
+            - **Sports-Live-Release.apk**: Signed Release APK with R8 & Anti-Buffering Engine (Ready to install)
             - **Sports-Live-Debug.apk**: Debug APK
           files: |
             dist-apk/Sports-Live-Release.apk
