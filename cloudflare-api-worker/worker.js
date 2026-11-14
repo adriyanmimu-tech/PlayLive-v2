@@ -106,6 +106,19 @@ async function fetchUpstreamPath(relPath) {
   return await r.text();
 }
 
+// Built-in 1-Client (ATV) 30-Day License (Firestore Admin Panel Suspend/Renew always overrides this!)
+const BUILTIN_SINGLE_CLIENT = {
+  isApiClientLicense: true,
+  username: "ATV",
+  clientName: "ATV",
+  clientAppTitle: "ATV Sports",
+  allowedPackage: "*",
+  planName: "30 Days Plan",
+  status: "ACTIVE",
+  createdAtEpochMs: Date.UTC(2026, 10, 14, 5, 9, 0),
+  expiresAtEpochMs: Date.UTC(2026, 11, 14, 5, 9, 0) // Dec 14, 2026 (30 Days)
+};
+
 function validateLicenseRecord(license, reqPackage) {
   if (!license || license.deleted || license.status === "SUSPENDED") {
     return { valid: false, code: 403, error: "API License Suspended by Admin. Please contact support to reactivate." };
@@ -126,7 +139,7 @@ async function verifyClientLicense(apiKey, username, reqPackage) {
 
   const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents/cloud_items`;
 
-  // 1. Direct fast lookup by api_key or username
+  // 1. Direct fast lookup by api_key or username in Firestore (Admin Panel Suspend/Activate wins here)
   const candidateIds = [];
   if (apiKey && apiKey.startsWith("plv_live_")) {
     candidateIds.push("api_client_" + apiKey.replace(/[^a-zA-Z0-9_-]/g, "_"));
@@ -181,6 +194,11 @@ async function verifyClientLicense(apiKey, username, reqPackage) {
     }
   } catch (e) {
     return { valid: false, code: 500, error: "License verification error: " + e.message };
+  }
+
+  // 3. Built-in 1-Client (ATV) 30-day slot when no Firestore record exists yet
+  if (username && username.toUpperCase() === BUILTIN_SINGLE_CLIENT.username.toUpperCase()) {
+    return validateLicenseRecord(BUILTIN_SINGLE_CLIENT, reqPackage);
   }
 
   return { valid: false, code: 403, error: "User / API Key not found or expired." };

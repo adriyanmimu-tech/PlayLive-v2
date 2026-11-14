@@ -828,11 +828,11 @@
         <div class="form-grid" style="background:rgba(16,185,129,0.06);padding:12px;border-radius:14px;border:1px solid rgba(16,185,129,0.25);">
           <div class="form-group">
             <label>Buyer / Client Name</label>
-            <input id="api_client_name" placeholder="e.g. ATV Sports / Rahim TV" oninput="if(!document.getElementById('api_client_username').dataset.edited){document.getElementById('api_client_username').value=this.value.trim().replace(/[^a-zA-Z0-9_-]/g,'').toUpperCase();}" />
+            <input id="api_client_name" value="ATV" placeholder="e.g. ATV Sports / Rahim TV" oninput="if(!document.getElementById('api_client_username').dataset.edited){document.getElementById('api_client_username').value=this.value.trim().replace(/[^a-zA-Z0-9_-]/g,'').toUpperCase();}" />
           </div>
           <div class="form-group">
             <label>API Username (e.g. ATV for ?username=ATV)</label>
-            <input id="api_client_username" placeholder="e.g. ATV" oninput="this.dataset.edited='1';" />
+            <input id="api_client_username" value="ATV" placeholder="e.g. ATV" oninput="this.dataset.edited='1';" />
           </div>
           <div class="form-group">
             <label>Buyer App Header Title (Optional Custom Brand)</label>
@@ -2408,6 +2408,7 @@
         const cleanU = payload.username.replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase();
         if (cleanU) docIds.push(`api_client_user_${cleanU}`);
       }
+      let lastErr = null;
       for (const docId of docIds) {
         try {
           await setDoc(doc(db, "cloud_items", docId), {
@@ -2419,7 +2420,12 @@
             createdAt: createdAtMap[docId] || serverTimestamp(),
             updatedAt: serverTimestamp()
           });
-        } catch (_) {}
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (lastErr) {
+        alert(`⚠️ Cloud Sync Note: ${lastErr.message || lastErr}\n(Host Admin Panel on Cloudflare/GitHub HTTPS & Sign in with Google to sync Suspend/Activate remotely.)`);
       }
     }
 
@@ -3293,6 +3299,20 @@ async function verifyClientLicense(apiKey, username, reqPackage) {
     }
   } catch (e) {
     return { valid: false, code: 500, error: "License verification error: " + e.message };
+  }
+  const BUILTIN_SINGLE_CLIENT = {
+    isApiClientLicense: true,
+    username: "ATV",
+    clientName: "ATV",
+    clientAppTitle: "ATV Sports",
+    allowedPackage: "*",
+    planName: "30 Days Plan",
+    status: "ACTIVE",
+    createdAtEpochMs: Date.UTC(2026, 10, 14, 5, 9, 0),
+    expiresAtEpochMs: Date.UTC(2026, 11, 14, 5, 9, 0)
+  };
+  if (username && username.toUpperCase() === BUILTIN_SINGLE_CLIENT.username.toUpperCase()) {
+    return validateLicenseRecord(BUILTIN_SINGLE_CLIENT, reqPackage);
   }
   return { valid: false, code: 403, error: "User / API Key not found or expired." };
 }
