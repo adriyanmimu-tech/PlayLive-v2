@@ -235,10 +235,10 @@ async function resolveEffectiveLicense(localCfg) {
           planName: cloudLic.planName || localCfg.planName || "30 Days Plan",
           status: cloudLic.status || localCfg.status || "ACTIVE",
           expiresAtMs: cloudLic.expiresAtEpochMs || Date.parse(localCfg.expiresAtIso || ""),
-          matchFilter: localCfg.matchFilter || "",
-          maxEvents: localCfg.maxEvents || 0,
-          includeHighlights: localCfg.includeHighlights !== false,
-          includeChannels: localCfg.includeChannels !== false
+          matchFilter: cloudLic.matchFilter !== undefined ? cloudLic.matchFilter : (localCfg.matchFilter || ""),
+          maxEvents: cloudLic.maxEvents !== undefined ? cloudLic.maxEvents : (localCfg.maxEvents || 0),
+          includeHighlights: cloudLic.includeHighlights !== undefined ? cloudLic.includeHighlights : (localCfg.includeHighlights !== false),
+          includeChannels: cloudLic.includeChannels !== undefined ? cloudLic.includeChannels : (localCfg.includeChannels !== false)
         };
       }
     }
@@ -456,7 +456,7 @@ async function main() {
 
   fs.writeFileSync(
     path.resolve("_site/index.html"),
-    `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PlayLive API</title></head><body style="background:#000;color:#10b981;font-family:monospace;padding:20px;"><h2>PlayLive API Active</h2><p>Default Endpoint: <a style="color:#38bdf8" href="./api/v1/user.json?username=ATV">/api/v1/user.json?username=ATV</a></p></body></html>`
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><title>PlayLive API</title></head><body style="background:#000;color:#10b981;font-family:monospace;padding:20px;"><h2>PlayLive API Gateway Active</h2></body></html>`
   );
 }
 

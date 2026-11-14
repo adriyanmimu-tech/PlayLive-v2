@@ -845,16 +845,22 @@
           <div class="form-group">
             <label>Subscription Plan / Validity</label>
             <select id="api_client_plan">
-              <option value="7">7 Days (Demo / Trial)</option>
+              <option value="1">24 Hours (1-Day Free Trial)</option>
+              <option value="3">3 Days Trial</option>
+              <option value="7">7 Days (Weekly Pack)</option>
               <option value="30" selected>30 Days (1 Month Subscription)</option>
               <option value="90">90 Days (3 Months Pack)</option>
               <option value="365">365 Days (1 Year VIP)</option>
               <option value="36500">Lifetime Access</option>
             </select>
           </div>
+          <div class="form-group">
+            <label>1-Match Trial Filter (Optional — Blank = All Matches)</label>
+            <input id="api_client_filter" value="" placeholder="e.g. pakistan india OR brazil (Blank = All)" />
+          </div>
           <div class="form-group" style="grid-column: 1 / -1;">
             <label>Your Cloudflare Worker API Gateway URL (Included when copying ?username= API URL)</label>
-            <input id="api_gateway_base" value="https://ac9playlive-api.alaminmezo36.workers.dev" placeholder="https://ac9playlive-api.alaminmezo36.workers.dev" />
+            <input id="api_gateway_base" value="https://masfi-tanha.adriyanmimu.workers.dev" placeholder="https://masfi-tanha.adriyanmimu.workers.dev" />
           </div>
         </div>
 
@@ -2361,7 +2367,7 @@
               <div>
                 <div style="font-size:15px;font-weight:800;color:#fff;">👤 ${c.clientName || "Buyer"} <span style="color:#f59e0b;font-size:12px;">• ?username=${uname}</span> <span style="color:#38bdf8;font-size:12px;">(${c.clientAppTitle || "PLAYLIVE"})</span></div>
                 <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
-                  Package Lock: <code>${c.allowedPackage || "*"}</code> • Plan: <b>${c.planName || "30 Days"}</b> • Expires: <b>${expDateStr}</b>
+                  Package Lock: <code>${c.allowedPackage || "*"}</code> • Plan: <b>${c.planName || "30 Days"}</b> • Expires: <b>${expDateStr}</b>${c.matchFilter ? ` • <span style="color:#fbbf24;">🎯 1-Match: <code>${c.matchFilter}</code></span>` : ""}
                 </div>
               </div>
               ${badgeHtml}
@@ -2436,7 +2442,8 @@
       const clientAppTitle = (document.getElementById("api_client_title")?.value || "").trim() || clientName;
       const allowedPackage = (document.getElementById("api_client_pkg")?.value || "*").trim() || "*";
       const days = parseInt(document.getElementById("api_client_plan")?.value || "30", 10);
-      const planName = days >= 3650 ? "Lifetime" : `${days} Days Plan`;
+      const matchFilter = (document.getElementById("api_client_filter")?.value || "").trim();
+      const planName = days >= 3650 ? "Lifetime" : (days === 1 ? "24 Hours Trial" : `${days} Days Plan`);
       const apiKey = generateRandomApiKey();
       const now = Date.now();
       const expiresAtEpochMs = now + days * 86400000;
@@ -2451,6 +2458,10 @@
         allowedPackage,
         planName,
         status: "ACTIVE",
+        matchFilter,
+        maxEvents: matchFilter ? 1 : 0,
+        includeHighlights: !matchFilter,
+        includeChannels: !matchFilter,
         createdAtEpochMs: now,
         expiresAtEpochMs
       };
@@ -2459,10 +2470,12 @@
       await syncLicenseDocsToFirestore(payload);
 
       document.getElementById("api_client_name").value = "";
+      const fEl = document.getElementById("api_client_filter");
+      if (fEl) fEl.value = "";
       const uEl = document.getElementById("api_client_username");
       if (uEl) { uEl.value = ""; delete uEl.dataset.edited; }
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
-      alert(`✓ Buyer License Created & Activated!\n\nUsername: ${username}\nAPI Key: ${apiKey}\nPlan: ${planName}\n\nAPI Endpoint:\n${gw}/api/v1/user?username=${username}`);
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
+      alert(`✓ Buyer License Created & Activated!\n\nUsername: ${username}\nPlan: ${planName}${matchFilter ? `\n1-Match Filter: ${matchFilter}` : ""}\n\nWebsite API Link:\n${gw}/api/v1/user.json?username=${username}\n\nApp API Link:\n${gw}/api/v1/user?username=${username}`);
     };
 
     window.toggleSuspendApiClient = async (apiKey) => {
@@ -2483,6 +2496,11 @@
       const updated = {
         ...existing,
         status: "ACTIVE",
+        planName: "30 Days Plan",
+        matchFilter: "",
+        maxEvents: 0,
+        includeHighlights: true,
+        includeChannels: true,
         expiresAtEpochMs: baseMs + 30 * 86400000,
         isApiClientLicense: true
       };
@@ -2490,7 +2508,7 @@
       cloudApiClients = cloudApiClients.map(x => x.apiKey === apiKey ? updated : x);
       persistLocalApiClients();
       await syncLicenseDocsToFirestore(updated);
-      alert(`✓ Extended '${existing.clientName}' subscription by +30 Days and set to ACTIVE!`);
+      alert(`✓ Extended '${existing.clientName}' to Full 30 Days Pack and set to ACTIVE!`);
     };
 
     window.deleteApiClient = async (apiKey) => {
@@ -2514,46 +2532,31 @@
     window.copyUserEndpointUrl = (apiKey) => {
       const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, username: "ATV" };
       const uname = existing.username || "ATV";
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
-      const url = `${gw}/api/v1/user?username=${uname}`;
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
+      const url = `${gw}/api/v1/user.json?username=${uname}`;
       navigator.clipboard?.writeText(url);
-      alert(`✓ Copied Client User API URL:\n${url}`);
+      alert(`✓ Copied Client API URL:\n${url}`);
     };
 
     window.copyBuyerSetupPack = (apiKey) => {
       const existing = cloudApiClients.find(x => x.apiKey === apiKey) || { apiKey, clientName: "Buyer", username: "ATV" };
       const uname = existing.username || "ATV";
-      const gw = (document.getElementById("api_gateway_base")?.value || "https://ac9playlive-api.alaminmezo36.workers.dev").replace(/\/+$/, "");
+      const gw = (document.getElementById("api_gateway_base")?.value || "https://masfi-tanha.adriyanmimu.workers.dev").replace(/\/+$/, "");
       const pack = [
-        `=== PLAYLIVE COMMERCIAL SPORTS STREAMING API ===`,
-        `Client: ${existing.clientName || "VIP Buyer"}`,
-        `Username: ${uname}`,
-        `API Key: ${apiKey}`,
-        `Package Lock: ${existing.allowedPackage || "*"}`,
+        `✅ Your Live Sports API is Ready & Active!`,
         ``,
-        `1) Unified Client API (Events + Streams + Channels — Same as ?username= style):`,
+        `🌐 Website / Browser API Link:`,
+        `${gw}/api/v1/user.json?username=${uname}`,
+        ``,
+        `📱 App / Fallback API Link:`,
         `${gw}/api/v1/user?username=${uname}`,
         ``,
-        `2) Check License Status:`,
-        `${gw}/v1/status?username=${uname}`,
-        ``,
-        `3) Live & Upcoming Matches JSON:`,
-        `${gw}/v1/events?username=${uname}`,
-        ``,
-        `4) Full Match Highlights JSON:`,
-        `${gw}/v1/highlights?username=${uname}`,
-        ``,
-        `5) 24/7 Sports TV Channels JSON:`,
-        `${gw}/v1/channels?username=${uname}`,
-        ``,
-        `6) Resolve Multiple FHD Stream Servers for Any Match:`,
-        `${gw}/v1/streams?ptr=EVENT_LINKS_PTR&username=${uname}`,
-        ``,
-        `7) For PlayLive Client Android APK:`,
-        `Set DEFAULT_CLIENT_API_KEY = "${uname}" (or "${apiKey}") in SportsModels.kt`
-      ].join("\n");
+        `👤 Username: ${uname}`,
+        `📦 Plan: ${existing.planName || "30 Days Plan"}`,
+        existing.matchFilter ? `🎯 Match Filter: ${existing.matchFilter}` : ``
+      ].filter(Boolean).join("\n");
       navigator.clipboard?.writeText(pack);
-      alert("✓ Buyer API Endpoints & Setup Guide copied to clipboard!");
+      alert("✓ Ready-to-Send Client Message copied to clipboard!");
     };
 
     function getFullWorkerScriptText() {
