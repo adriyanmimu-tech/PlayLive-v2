@@ -1089,12 +1089,38 @@ async function fetchAdminCrexAndEspnMatches() {
 async function tgApi(env, method, body) {
   const token = (env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token) return { ok: false, description: "TELEGRAM_BOT_TOKEN not configured" };
-  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  return await r.json();
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+    const rawText = await r.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (_) {
+      parsed = { ok: false, status: r.status, description: rawText.slice(0, 200) };
+    }
+    if (!parsed.ok && method === "sendMessage" && body && body.parse_mode) {
+      const plainBody = { ...body };
+      delete plainBody.parse_mode;
+      const retry = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plainBody)
+      });
+      const retryJson = await retry.json().catch(() => parsed);
+      if (retryJson && retryJson.ok) return retryJson;
+    }
+    if (!parsed.ok) {
+      console.error("tgApi error:", method, parsed.description || r.status);
+    }
+    return parsed;
+  } catch (err) {
+    console.error("tgApi fetch failed:", method, err && err.message ? err.message : String(err));
+    return { ok: false, description: err && err.message ? err.message : "Telegram API request failed" };
+  }
 }
 
 function escapeHtml(s) {
@@ -1106,7 +1132,11 @@ const KV_TG_PENDING_KEY = "playlive_tg_pending_v1";
 async function setTgPending(env, pendingObj) {
   if (!env || !env.CLIENTS_KV) return;
   if (!pendingObj) {
-    await env.CLIENTS_KV.delete(KV_TG_PENDING_KEY);
+    try {
+      const existing = await env.CLIENTS_KV.get(KV_TG_PENDING_KEY);
+      if (!existing) return;
+      await env.CLIENTS_KV.delete(KV_TG_PENDING_KEY);
+    } catch (_) {}
   } else {
     await env.CLIENTS_KV.put(KV_TG_PENDING_KEY, JSON.stringify({ ...pendingObj, at: Date.now() }));
   }
@@ -1317,7 +1347,7 @@ async function handleTelegramUpdate(update, env, origin) {
       return;
     }
 
-    const reg = await loadKvRegistry(env);
+    const reg = await loadKvRegistry(env, true);
     const nowMs = Date.now();
 
     if (data === "cmd:menu") {
@@ -1676,7 +1706,7 @@ async function handleTelegramUpdate(update, env, origin) {
     return;
   }
 
-  const reg = await loadKvRegistry(env);
+  const reg = await loadKvRegistry(env, true);
   const nowMs = Date.now();
   const parts = text.split(/\s+/);
   const isSlash = text.startsWith("/");
@@ -2008,12 +2038,54 @@ export default {
       });
     }
 
+    // Read-only Telegram Webhook Diagnostic (check URL, pending updates, and last_error_message)
+    if (url.pathname === "/telegram/status") {
+      const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+      const secret = (url.searchParams.get("secret") || "").trim();
+      if (secret !== adminId) {
+        return jsonResponse({ ok: false, error: "Invalid secret parameter" }, 403);
+      }
+      if (!env || !env.TELEGRAM_BOT_TOKEN) {
+        return jsonResponse({ ok: false, error: "TELEGRAM_BOT_TOKEN secret missing in Cloudflare Worker settings." }, 400);
+      }
+      const webhookInfo = await tgApi(env, "getWebhookInfo", {});
+      return jsonResponse({
+        ok: Boolean(webhookInfo && webhookInfo.ok),
+        expectedWebhookUrl: `${url.origin}/telegram/webhook`,
+        kvConnected: Boolean(env.CLIENTS_KV),
+        telegramTokenConfigured: Boolean(env.TELEGRAM_BOT_TOKEN),
+        webhookInfo
+      });
+    }
+
     // Telegram Webhook Endpoint
     if (url.pathname === "/telegram/webhook" && request.method === "POST") {
+      let update = null;
       try {
-        const update = await request.json();
+        update = await request.json();
         await handleTelegramUpdate(update, env || {}, url.origin);
-      } catch (_) {}
+      } catch (err) {
+        const errMsg = err && err.message ? err.message : String(err || "Unknown error");
+        console.error("Telegram webhook error:", errMsg);
+        try {
+          const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+          const msgObj = update && (update.message || (update.callback_query && update.callback_query.message));
+          const fromObj = update && (update.message ? update.message.from : update.callback_query ? update.callback_query.from : null);
+          const chatId = String((msgObj && msgObj.chat && msgObj.chat.id) || "");
+          const fromId = String((fromObj && fromObj.id) || "");
+          if ((chatId === adminId || fromId === adminId) && env && env.TELEGRAM_BOT_TOKEN) {
+            const isKvLimit = /limit|quota|exceeded|put|delete/i.test(errMsg);
+            const hint = isKvLimit
+              ? "\n\n💡 Cloudflare Free প্ল্যানে দৈনিক ১,০০০ KV write লিমিট পূর্ণ হয়ে থাকতে পারে (UTC 00:00-এ রিসেট হয়) অথবা CLIENTS_KV বাইন্ডিং চেক করুন।"
+              : "";
+            await tgApi(env, "sendMessage", {
+              chat_id: adminId,
+              text: `⚠️ <b>Bot Error:</b> <code>${escapeHtml(errMsg.slice(0, 250))}</code>${hint}`,
+              parse_mode: "HTML"
+            });
+          }
+        } catch (_) {}
+      }
       return jsonResponse({ ok: true });
     }
 
@@ -2127,7 +2199,7 @@ export default {
         }
         const body = await request.json().catch(() => null);
         const action = cleanStr(body && body.action).toLowerCase() || "upsert";
-        const reg = (await loadKvRegistry(env)) || {};
+        const reg = (await loadKvRegistry(env, true)) || {};
         const uname = sanitizeUsername((body && (body.username || body.clientName)) || "");
         if (!uname) return jsonResponse({ ok: false, error: "Missing username" }, 400);
         if (action === "delete") {
