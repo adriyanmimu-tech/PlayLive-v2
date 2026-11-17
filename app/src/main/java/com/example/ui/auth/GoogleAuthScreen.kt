@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.background
@@ -26,7 +27,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.LiveGreen
 import com.example.ui.theme.MirrorGlassBorder
@@ -68,6 +68,13 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+@SuppressLint("DiscouragedApi")
+private fun resolveDefaultWebClientId(context: Context): String {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return ""
+    return runCatching { context.getString(resId).trim() }.getOrDefault("")
+}
+
 /**
  * Interactive Google Sign-In via Jetpack Credential Manager (GetSignInWithGoogleOption).
  */
@@ -76,7 +83,10 @@ internal suspend fun signInWithGoogleInteractive(context: Context): Result<Fireb
         return Result.failure(IllegalStateException("Firebase is not initialized yet."))
     }
     return try {
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientId = resolveDefaultWebClientId(context)
+        if (webClientId.isBlank()) {
+            return Result.failure(IllegalStateException("Missing default_web_client_id in google-services.json."))
+        }
         val credentialManager = CredentialManager.create(context)
         val googleSignInOption = GetSignInWithGoogleOption.Builder(webClientId)
             .build()
@@ -122,7 +132,8 @@ internal suspend fun trySilentGoogleSignIn(context: Context) {
     if (!isFirebaseReady(context)) return
     if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) return
     try {
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientId = resolveDefaultWebClientId(context)
+        if (webClientId.isBlank()) return
         val credentialManager = CredentialManager.create(context)
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)

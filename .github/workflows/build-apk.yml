@@ -68,6 +68,13 @@ jobs:
             fi
           fi
 
+          # 1b. Check google-services.json presence
+          if [ -f "app/google-services.json" ]; then
+            echo "app/google-services.json: PRESENT"
+          else
+            echo "WARNING: app/google-services.json MISSING from repository"
+          fi
+
           # 2. Restore debug.keystore from debug.keystore.base64 (or generate fallback)
           if [ ! -f "debug.keystore" ]; then
             if [ -f "debug.keystore.base64" ]; then
@@ -106,8 +113,8 @@ jobs:
 
       - name: Build Debug & Release APKs
         run: |
-          gradle :app:assembleDebug --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain --stacktrace
-          gradle :app:assembleRelease -PenableR8Release=true --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain --stacktrace
+          gradle :app:assembleDebug --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain
+          gradle :app:assembleRelease -PenableR8Release=true --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain
 
       - name: Prepare Output APKs
         run: |
