@@ -2318,9 +2318,8 @@ export default {
           }
           if (!teamA && !teamB && /\blinks?\b/i.test(rawEventName)) return null;
           const eventName = (teamA && teamB && teamA.toLowerCase() !== teamB.toLowerCase() && !/\bvs\b/i.test(rawEventName)) ? `${teamA} vs ${teamB}` : rawEventName;
-          const tournamentCat = (teamA && teamB && teamA.toLowerCase() !== teamB.toLowerCase() && !/\bvs\b/i.test(rawEventName) && rawEventName !== "Live Match")
-            ? rawEventName
-            : (cleanDisplayBrand(ev.category) || "Sports");
+          const sportCat = cleanDisplayBrand(ev.category) || "Sports";
+          const leagueOrEventName = (rawEventName && rawEventName !== eventName) ? rawEventName : eventName;
 
           const dateStr = cleanStr(ev.date);
           const timeStr = cleanStr(ev.time) || "00:00:00";
@@ -2344,7 +2343,7 @@ export default {
             : endMs > 0 && nowMs > endMs
             ? "Finish"
             : "Live";
-          return { idx, ev, eventName, tournamentCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr: cleanStr(ev.links) };
+          return { idx, ev, eventName, leagueOrEventName, sportCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr: cleanStr(ev.links) };
         })
         .filter(Boolean);
 
@@ -2417,7 +2416,7 @@ export default {
       const usedEventIds = new Set();
       const formattedByIdx = new Map();
       await Promise.all(
-        orderedQueue.map(async ({ idx, ev, eventName, tournamentCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
+        orderedQueue.map(async ({ idx, ev, eventName, leagueOrEventName, sportCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
           if (status === "Live") liveCount++;
           else if (status === "Upcoming") upcomingCount++;
           else finishCount++;
@@ -2540,7 +2539,7 @@ export default {
           const rawEvId = Number(ev.id || ev.eventId);
           const prefEvId = Number.isInteger(rawEvId) && rawEvId > 0
             ? rawEvId
-            : stableNumericId(linksPtr || `${eventName}|${tournamentCat}|${dateStr}|${timeStr}`, 100000, 799999999);
+            : stableNumericId(linksPtr || `${eventName}|${sportCat}|${dateStr}|${timeStr}`, 100000, 799999999);
           const stableEvId = allocUniqueId(usedEventIds, prefEvId);
           const [eventImg, tAFlag, tBFlag] = await Promise.all([
             sanitizeOutputImageUrl(ev.eventLogo, url.origin, tokenExpMs),
@@ -2551,13 +2550,13 @@ export default {
             id: stableEvId,
             title: eventName,
             image: eventImg,
-            cat: tournamentCat || "Sports",
+            cat: sportCat || "Sports",
             eventInfo: {
               teamA,
               teamB,
               teamAFlag: tAFlag || eventImg,
               teamBFlag: tBFlag || eventImg,
-              eventName,
+              eventName: leagueOrEventName,
               isHot: status === "Live" ? "1" : "0",
               Status: status,
               startTime: startMs ? fmtUtc(startMs) : `${dateStr} ${timeStr}`.trim(),
@@ -2789,13 +2788,13 @@ export default {
             id: allocUniqueId(usedEventIds, stableNumericId(`admin:${doc.id || matchTitle}`, 900000000, 99999999)),
             title: matchTitle,
             image: adImg || adFl1,
-            cat: cleanStr(m.tournament) || cleanStr(m.sport) || "Sports",
+            cat: cleanDisplayBrand(m.sport) || cleanDisplayBrand(m.tournament) || "Sports",
             eventInfo: {
               teamA: t1,
               teamB: t2,
               teamAFlag: adFl1,
               teamBFlag: adFl2,
-              eventName: matchTitle,
+              eventName: cleanStr(m.tournament) || matchTitle,
               isHot: m.isPinned || stMapped === "Live" ? "1" : "0",
               Status: stMapped,
               startTime: sMs > 0 ? fmtUtc(sMs) : (cleanStr(m.matchTime) || "Live Now"),
