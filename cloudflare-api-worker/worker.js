@@ -1166,9 +1166,6 @@ function buildClientForwardMessage(origin, c) {
     `🌐 <b>API Link (Copy & Paste):</b>`,
     `<code>${base}/api/v1/user.json?username=${escapeHtml(u)}</code>`,
     ``,
-    mode !== "SEALED" ? `📺 <b>M3U Playlist (FalconCast / IPTV):</b>` : ``,
-    mode !== "SEALED" ? `<code>${base}/api/v1/playlist.m3u?username=${escapeHtml(u)}</code>` : ``,
-    mode !== "SEALED" ? `` : ``,
     `📱 <b>Alt Endpoint:</b>`,
     `<code>${base}/api/v1/user?username=${escapeHtml(u)}</code>`
   ].filter(Boolean).join("\n");
