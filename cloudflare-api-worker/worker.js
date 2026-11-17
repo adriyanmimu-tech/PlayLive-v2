@@ -300,6 +300,8 @@ function cleanHttpsUrl(val) {
   return "";
 }
 
+const INFLIGHT_UPSTREAM = new Map();
+
 async function fetchUpstreamPath(relPath, ttlMs = 45000) {
   const cleanRel = (relPath || "").replace(/^\/+/, "");
   if (!cleanRel || cleanRel.toLowerCase() === "null") return null;
@@ -308,22 +310,69 @@ async function fetchUpstreamPath(relPath, ttlMs = 45000) {
   if (cached && now < cached.exp) {
     return cached.text;
   }
-  const r = await fetch(UPSTREAM_DIRECT + cleanRel, {
-    headers: { "User-Agent": "okhttp/4.12.0" },
-    cf: { cacheTtl: Math.max(20, Math.floor(ttlMs / 1000)), cacheEverything: true }
-  });
-  if (!r.ok) return null;
-  const text = await r.text();
-  if (UPSTREAM_MEM_CACHE.size > 160) {
-    const firstKey = UPSTREAM_MEM_CACHE.keys().next().value;
-    if (firstKey) UPSTREAM_MEM_CACHE.delete(firstKey);
+  if (INFLIGHT_UPSTREAM.has(cleanRel)) {
+    return await INFLIGHT_UPSTREAM.get(cleanRel);
   }
-  UPSTREAM_MEM_CACHE.set(cleanRel, { text, exp: now + ttlMs });
-  return text;
+  const p = (async () => {
+    try {
+      const r = await fetch(UPSTREAM_DIRECT + cleanRel, {
+        headers: { "User-Agent": "okhttp/4.12.0" },
+        cf: { cacheTtl: Math.max(20, Math.floor(ttlMs / 1000)), cacheEverything: true }
+      });
+      if (!r.ok) return null;
+      const text = await r.text();
+      if (UPSTREAM_MEM_CACHE.size > 160) {
+        const firstKey = UPSTREAM_MEM_CACHE.keys().next().value;
+        if (firstKey) UPSTREAM_MEM_CACHE.delete(firstKey);
+      }
+      UPSTREAM_MEM_CACHE.set(cleanRel, { text, exp: Date.now() + ttlMs });
+      return text;
+    } finally {
+      INFLIGHT_UPSTREAM.delete(cleanRel);
+    }
+  })();
+  INFLIGHT_UPSTREAM.set(cleanRel, p);
+  return await p;
 }
 
 function cleanDisplayBrand(str) {
-  return cleanStr(str).replace(/playz\s*tv/gi, "PlayLive TV");
+  return cleanStr(str)
+    .replace(/playz\s*tv\s*apps?/gi, "Live TV")
+    .replace(/playz\s*tv/gi, "Live TV")
+    .replace(/playztv/gi, "Live TV")
+    .replace(/\bplayz\b/gi, "Live")
+    .replace(/https?:\/\/t\.me\/\S+/gi, "")
+    .replace(/@playz\S*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function stableNumericId(keyStr, baseOffset = 100000, span = 799999999) {
+  const s = String(keyStr || "default");
+  let hash = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    hash ^= s.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const pos = hash >>> 0;
+  return baseOffset + (pos % span);
+}
+
+function allocUniqueId(usedSet, preferredId) {
+  let candidate = Number(preferredId) || 100000;
+  while (usedSet.has(candidate)) candidate++;
+  usedSet.add(candidate);
+  return candidate;
+}
+
+async function sanitizeOutputImageUrl(rawUrl, origin, expMs) {
+  const cleaned = cleanHttpsUrl(rawUrl);
+  if (!cleaned) return "";
+  if (/playz/i.test(cleaned)) {
+    const imgTok = await signEdgeToken({ u: "img", url: cleaned, exp: expMs });
+    return `${origin}/v1/img?t=${encodeURIComponent(imgTok)}`;
+  }
+  return cleaned;
 }
 
 function parsePipeLinkAndHeaders(rawInput, obj = {}) {
@@ -401,10 +450,53 @@ function decodePercentStreamUrl(raw) {
   return rest && base ? `${base}|${rest}` : base;
 }
 
+function isNonMediaJunkUrl(rawUrl) {
+  const clean = cleanStr(rawUrl).split("|")[0].trim().toLowerCase();
+  if (!clean || (!clean.startsWith("http://") && !clean.startsWith("https://"))) return true;
+  if (
+    clean.includes("github.com") ||
+    clean.includes("gitlab.com") ||
+    clean.includes("npmjs.com") ||
+    clean.includes("w3.org") ||
+    clean.includes("mozilla.org") ||
+    clean.includes("creativecommons.org") ||
+    clean.includes("core-js") ||
+    clean.includes("cdnjs.") ||
+    clean.includes("unpkg.com") ||
+    clean.includes("jsdelivr.net") ||
+    clean.includes("fonts.googleapis") ||
+    clean.includes("t.me/") ||
+    clean.includes("telegram.me/") ||
+    clean.includes("whatsapp.com") ||
+    clean.includes("facebook.com") ||
+    clean.includes("twitter.com") ||
+    clean.includes("instagram.com")
+  ) {
+    return true;
+  }
+  const pathOnly = clean.split("?")[0].split("#")[0];
+  if (/\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|pdf|txt|apk|zip|html?|xml|json)$/i.test(pathOnly)) {
+    return true;
+  }
+  return false;
+}
+
+function isPlayzPromoUrl(rawUrl) {
+  const clean = cleanStr(rawUrl).split("|")[0].trim().toLowerCase();
+  if (!clean) return false;
+  return (
+    clean.includes("playztv.pages.dev/sss/") ||
+    clean.includes("/sss/index.m3u8") ||
+    clean.includes("playztv.pages.dev/intro") ||
+    clean.includes("playztv.pages.dev/promo") ||
+    clean.includes("playztv.pages.dev/ad")
+  );
+}
+
 function isDeadOrPlaceholderUrl(rawUrl) {
   const clean = cleanStr(rawUrl).split("|")[0].trim().toLowerCase();
   if (!clean || (!clean.startsWith("http://") && !clean.startsWith("https://"))) return true;
-  return (
+  if (
     clean === "http://no.link" ||
     clean === "https://no.link" ||
     clean.startsWith("http://no.link/") ||
@@ -412,9 +504,12 @@ function isDeadOrPlaceholderUrl(rawUrl) {
     clean === "http://error" ||
     clean === "https://error" ||
     clean.includes("://error.m3u8") ||
-    clean.endsWith(".txt") ||
-    clean.includes("workers.dev/?q=")
-  );
+    clean.includes("workers.dev/?q=") ||
+    isPlayzPromoUrl(clean)
+  ) {
+    return true;
+  }
+  return isNonMediaJunkUrl(clean);
 }
 
 function isEmbedOrWorkerPage(rawUrl) {
@@ -441,6 +536,60 @@ function parseTokenApiObj(tokenApiRaw) {
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return { api: trimmed };
   }
   return null;
+}
+
+async function resolveAndFilterPlayzWrapper(rawUrl, budgetObj) {
+  const clean = cleanStr(rawUrl).split("|")[0].trim();
+  if (!clean) return { blocked: true };
+  if (isPlayzPromoUrl(clean)) return { blocked: true };
+  const lower = clean.toLowerCase();
+  const isWrapperCandidate = lower.includes("playz") || (lower.includes(".pages.dev/") && lower.includes(".m3u8"));
+  if (!isWrapperCandidate) return { blocked: false, cleanUrl: clean, forceProxy: false };
+
+  const cacheKey = `wrap:${clean}`;
+  const cached = UPSTREAM_MEM_CACHE.get(cacheKey);
+  if (cached && Date.now() < cached.exp) return cached.data;
+  if (!budgetObj || budgetObj.rem <= 0) {
+    return { blocked: false, cleanUrl: clean, forceProxy: lower.includes("playz") };
+  }
+  budgetObj.rem--;
+  try {
+    const r = await fetch(clean, {
+      headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36" }
+    });
+    if (!r.ok) {
+      const res = { blocked: lower.includes("playz"), cleanUrl: clean, forceProxy: true };
+      UPSTREAM_MEM_CACHE.set(cacheKey, { data: res, exp: Date.now() + 20000 });
+      return res;
+    }
+    const text = await r.text();
+    if (text.includes("#EXT-X-ENDLIST")) {
+      const durs = [...text.matchAll(/#EXTINF:([\d.]+)/g)].map((m) => parseFloat(m[1]) || 0);
+      const totalSec = durs.reduce((a, b) => a + b, 0);
+      if (totalSec > 0 && totalSec < 45) {
+        const res = { blocked: true };
+        UPSTREAM_MEM_CACHE.set(cacheKey, { data: res, exp: Date.now() + 60000 });
+        return res;
+      }
+    }
+    const streamRefs = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#") && /^https?:\/\//i.test(l));
+    if (text.includes("#EXT-X-STREAM-INF") && streamRefs.length >= 1) {
+      const cleanReal = streamRefs.find((u) => !/playz/i.test(u) && !isDeadOrPlaceholderUrl(u));
+      if (cleanReal) {
+        const res = { blocked: false, cleanUrl: cleanReal, forceProxy: false };
+        UPSTREAM_MEM_CACHE.set(cacheKey, { data: res, exp: Date.now() + 20000 });
+        return res;
+      }
+    }
+    const res = { blocked: false, cleanUrl: clean, forceProxy: lower.includes("playz") };
+    UPSTREAM_MEM_CACHE.set(cacheKey, { data: res, exp: Date.now() + 20000 });
+    return res;
+  } catch (_) {
+    return { blocked: false, cleanUrl: clean, forceProxy: lower.includes("playz") };
+  }
 }
 
 async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
@@ -481,8 +630,10 @@ async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
     const ytMatch = body.match(/"hlsManifestUrl"\s*:\s*"(https?:[^"]+?\.m3u8[^"]*)"/i);
     if (ytMatch && ytMatch[1]) {
       const resolved = ytMatch[1].replace(/\\\//g, "/").replace(/\\u0026/g, "&");
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 10000 });
-      return resolved;
+      if (!isDeadOrPlaceholderUrl(resolved)) {
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 10000 });
+        return resolved;
+      }
     }
     if (body.startsWith("{")) {
       const j = safeJsonParse(body, {});
@@ -491,7 +642,7 @@ async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
       const resolved = String(tObj.type || "").toLowerCase() === "sp"
         ? (decodeSpShiftedUrl(rawPlay) || decodePercentStreamUrl(rawPlay))
         : decodePercentStreamUrl(rawPlay);
-      if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+      if (!isDeadOrPlaceholderUrl(resolved)) {
         UPSTREAM_MEM_CACHE.set(cacheKey, { text: resolved, exp: Date.now() + 10000 });
         return resolved;
       }
@@ -499,18 +650,27 @@ async function resolveTokenApiStream(tokenApiRaw, budgetObj) {
     const clappr = body.match(/return\s*\(\s*\[([^\]]+)\]\s*\)\.join\s*\(\s*["']{2}\s*\)/i);
     if (clappr && clappr[1]) {
       const joined = decodePercentStreamUrl(clappr[1].replace(/["',\s\\]/g, "").replace(/\\\//g, "/"));
-      if (joined.startsWith("http://") || joined.startsWith("https://")) {
+      if (!isDeadOrPlaceholderUrl(joined)) {
         UPSTREAM_MEM_CACHE.set(cacheKey, { text: joined, exp: Date.now() + 10000 });
         return joined;
       }
     }
     const unesc = body.replace(/\\\//g, "/");
-    const emb = unesc.match(/(?:m3u8Url|videoUrl|streamUrl|hlsUrl|file|source|src)\s*[:=]\s*["'](https?:\/\/[^"'\s<>]+)["']/i)
-      || unesc.match(/(https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|mpd)[^\s"'<>]*)/i);
-    if (emb && emb[1]) {
-      const fin = decodePercentStreamUrl(emb[1].trim());
-      UPSTREAM_MEM_CACHE.set(cacheKey, { text: fin, exp: Date.now() + 10000 });
-      return fin;
+    // 1. Prioritize explicit .m3u8 / .mpd / .mp4 media URLs before JS variable names (prevents matching core-js / github URLs!)
+    for (const m of unesc.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4|mpd)(?:\?[^\s"'<>\\]*)?)/gi)) {
+      const cand = decodePercentStreamUrl((m[1] || "").trim());
+      if (!isDeadOrPlaceholderUrl(cand)) {
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: cand, exp: Date.now() + 10000 });
+        return cand;
+      }
+    }
+    // 2. Fallback to strict stream-specific JS property names (never bare source/src which matches JS polyfill banners)
+    for (const m of unesc.matchAll(/(?:m3u8Url|videoUrl|streamUrl|hlsUrl|playback_url|stream_url)\s*[:=]\s*["'](https?:\/\/[^"'\s<>\\]+)["']/gi)) {
+      const cand = decodePercentStreamUrl((m[1] || "").trim());
+      if (!isDeadOrPlaceholderUrl(cand)) {
+        UPSTREAM_MEM_CACHE.set(cacheKey, { text: cand, exp: Date.now() + 10000 });
+        return cand;
+      }
     }
   } catch (_) {}
   return "";
@@ -797,6 +957,9 @@ function buildClientForwardMessage(origin, c) {
     `🌐 <b>API Link (Copy & Paste):</b>`,
     `<code>${base}/api/v1/user.json?username=${escapeHtml(u)}</code>`,
     ``,
+    mode !== "SEALED" ? `📺 <b>M3U Playlist (FalconCast / IPTV):</b>` : ``,
+    mode !== "SEALED" ? `<code>${base}/api/v1/playlist.m3u?username=${escapeHtml(u)}</code>` : ``,
+    mode !== "SEALED" ? `` : ``,
     `📱 <b>Alt Endpoint:</b>`,
     `<code>${base}/api/v1/user?username=${escapeHtml(u)}</code>`
   ].filter(Boolean).join("\n");
@@ -1842,6 +2005,28 @@ export default {
       });
     }
 
+    if (url.pathname === "/v1/img") {
+      const tok = url.searchParams.get("t") || "";
+      const tokData = await verifyEdgeToken(tok);
+      if (!tokData || !tokData.url || !/^https?:\/\//i.test(tokData.url)) {
+        return new Response("Forbidden", { status: 403, headers: { "Access-Control-Allow-Origin": "*" } });
+      }
+      try {
+        const up = await fetch(tokData.url, {
+          headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36" },
+          cf: { cacheTtl: 3600, cacheEverything: true }
+        });
+        if (!up.ok) return new Response("Not Found", { status: up.status, headers: { "Access-Control-Allow-Origin": "*" } });
+        const passHdrs = new Headers();
+        passHdrs.set("Access-Control-Allow-Origin", "*");
+        passHdrs.set("Cache-Control", "public, max-age=3600");
+        passHdrs.set("Content-Type", up.headers.get("content-type") || "image/jpeg");
+        return new Response(up.body, { status: 200, headers: passHdrs });
+      } catch (_) {
+        return new Response("Bad Gateway", { status: 502, headers: { "Access-Control-Allow-Origin": "*" } });
+      }
+    }
+
     if (url.pathname === "/v1/play") {
       const tok = url.searchParams.get("t") || "";
       const tokData = await verifyEdgeToken(tok);
@@ -2080,13 +2265,29 @@ export default {
       });
     }
 
+    const isM3uPath =
+      url.pathname === "/api/v1/playlist.m3u" ||
+      url.pathname === "/api/v1/playlist.m3u8" ||
+      url.pathname === "/v1/playlist.m3u" ||
+      url.pathname === "/v1/playlist.m3u8" ||
+      url.pathname === "/playlist.m3u" ||
+      url.pathname === "/playlist.m3u8";
+
     if (
       url.pathname === "/api/v1/user" ||
       url.pathname === "/api/v1/user.json" ||
       url.pathname === "/v1/user" ||
-      url.pathname === "/v1/user.json"
+      url.pathname === "/v1/user.json" ||
+      isM3uPath
     ) {
-      const wantHl = lic.includeHighlights !== false;
+      const effectiveModePre = resolveEffectiveAccessMode(lic);
+      if (isM3uPath && effectiveModePre === "SEALED") {
+        return jsonResponse({
+          status: "error",
+          message: "Client is in SEALED APK-only mode. Switch to NORMAL (/normal) or MASKED_PROXY (/proxy) to use M3U playlists."
+        }, 403);
+      }
+      const wantHl = lic.includeHighlights !== false && !isM3uPath;
       const wantCh = lic.includeChannels !== false;
       const [evRaw, hlRaw, chRaw] = await Promise.all([
         fetchUpstreamPath("events.txt", 30000),
@@ -2107,15 +2308,19 @@ export default {
         .map((w, idx) => {
           const ev = w && w.event ? safeJsonParse(w.event, null) : w;
           if (!ev || ev.visible === false) return null;
-          const eventName = cleanStr(ev.eventName) || cleanStr(ev.category) || "Live Match";
-          let teamA = cleanStr(ev.teamAName);
-          let teamB = cleanStr(ev.teamBName);
-          if (!teamA && !teamB && /\s+vs\s+/i.test(eventName)) {
-            const parts = eventName.split(/\s+vs\s+/i);
+          const rawEventName = cleanDisplayBrand(ev.eventName) || cleanDisplayBrand(ev.category) || "Live Match";
+          let teamA = cleanDisplayBrand(ev.teamAName);
+          let teamB = cleanDisplayBrand(ev.teamBName);
+          if (!teamA && !teamB && /\s+vs\s+/i.test(rawEventName)) {
+            const parts = rawEventName.split(/\s+vs\s+/i);
             teamA = cleanStr(parts[0]);
             teamB = cleanStr(parts[1]);
           }
-          if (!teamA && !teamB && /\blinks?\b/i.test(eventName)) return null;
+          if (!teamA && !teamB && /\blinks?\b/i.test(rawEventName)) return null;
+          const eventName = (teamA && teamB && teamA.toLowerCase() !== teamB.toLowerCase() && !/\bvs\b/i.test(rawEventName)) ? `${teamA} vs ${teamB}` : rawEventName;
+          const tournamentCat = (teamA && teamB && teamA.toLowerCase() !== teamB.toLowerCase() && !/\bvs\b/i.test(rawEventName) && rawEventName !== "Live Match")
+            ? rawEventName
+            : (cleanDisplayBrand(ev.category) || "Sports");
 
           const dateStr = cleanStr(ev.date);
           const timeStr = cleanStr(ev.time) || "00:00:00";
@@ -2139,7 +2344,7 @@ export default {
             : endMs > 0 && nowMs > endMs
             ? "Finish"
             : "Live";
-          return { idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr: cleanStr(ev.links) };
+          return { idx, ev, eventName, tournamentCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr: cleanStr(ev.links) };
         })
         .filter(Boolean);
 
@@ -2176,20 +2381,26 @@ export default {
           ...soonUpcoming
         ];
         for (const item of activeFirst) {
-          if (item.linksPtr && toResolveSet.size < 22) {
+          if (item.linksPtr && toResolveSet.size < 18) {
             toResolveSet.add(item.idx);
           }
         }
       }
-      const tokenBudget = { rem: Math.max(0, 44 - 3 - toResolveSet.size) };
+      const hlResolveMax = (!isM3uPath && wantHl && resolveTop) ? Math.min(5, Array.isArray(rawHighlights) ? rawHighlights.length : 0) : 0;
+      const baseFetchCount = 1 + (wantHl ? 1 : 0) + (wantCh ? 1 : 0) + hlResolveMax;
+      const tokenBudget = { rem: Math.max(0, 45 - baseFetchCount - toResolveSet.size) };
 
       const clientUname = lic.username || lic.clientName || "CLIENT";
       const effectiveMode = resolveEffectiveAccessMode(lic);
       const isAppOnlyPath = url.pathname === "/api/v1/user" || url.pathname === "/v1/user";
       const isBrowserView = isBrowserDirectRequest(request, url, env);
+      const isWebCorsProxy =
+        url.searchParams.get("web") === "1" ||
+        url.searchParams.get("proxy") === "1" ||
+        (Boolean(request.headers.get("Origin")) && (request.headers.get("Sec-Fetch-Mode") || "").toLowerCase() === "cors" && !isAuthorizedAdminRequest(request, url, env));
       const mustSealEnvelope =
         effectiveMode === "SEALED" ||
-        (effectiveMode === "MASKED_PROXY" && (isAppOnlyPath || isBrowserView));
+        (effectiveMode === "MASKED_PROXY" && (isAppOnlyPath || (!isM3uPath && isBrowserView)));
       const useMaskedProxy = effectiveMode === "MASKED_PROXY" && !mustSealEnvelope;
       const tokenExpMs = nowMs + 21600000;
 
@@ -2203,9 +2414,10 @@ export default {
         ...targetList.filter((x) => x.status === "Upcoming"),
         ...targetList.filter((x) => x.status !== "Live" && x.status !== "Upcoming")
       ];
+      const usedEventIds = new Set();
       const formattedByIdx = new Map();
       await Promise.all(
-        orderedQueue.map(async ({ idx, ev, eventName, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
+        orderedQueue.map(async ({ idx, ev, eventName, tournamentCat, teamA, teamB, dateStr, timeStr, startMs, endMs, status, linksPtr }) => {
           if (status === "Live") liveCount++;
           else if (status === "Upcoming") upcomingCount++;
           else finishCount++;
@@ -2250,7 +2462,14 @@ export default {
                     }
 
                     if (isDeadOrPlaceholderUrl(parsedStream.cleanUrl)) return null;
-                    if (embedOriginSource) {
+                    const wrapRes = await resolveAndFilterPlayzWrapper(parsedStream.cleanUrl, tokenBudget);
+                    if (wrapRes.blocked) return null;
+                    if (wrapRes.cleanUrl && wrapRes.cleanUrl !== parsedStream.cleanUrl) {
+                      parsedStream = parsePipeLinkAndHeaders(wrapRes.cleanUrl, obj);
+                    }
+                    if (isDeadOrPlaceholderUrl(parsedStream.cleanUrl)) return null;
+
+                    if (embedOriginSource && !/playz/i.test(embedOriginSource)) {
                       const om = embedOriginSource.match(/^(https?:\/\/[^/]+)/i);
                       if (om && om[1]) {
                         if (!parsedStream.headers["Referer"]) parsedStream.headers["Referer"] = om[1] + "/";
@@ -2259,43 +2478,49 @@ export default {
                     }
 
                     const rawDrm = cleanStr(obj.api) || cleanStr(obj.drmLicense);
-                    if (useMaskedProxy) {
-                      // MASKED_PROXY: Replace real CDN URLs, headers & ClearKey hex with signed expiring edge proxy URLs
+                    const chLogoClean = await sanitizeOutputImageUrl(obj.logo, url.origin, tokenExpMs);
+                    const isHttpCleartext = parsedStream.cleanUrl.toLowerCase().startsWith("http://");
+                    const hasHdrs = Object.keys(parsedStream.headers).length > 0;
+                    const needsEdgePlayProxy = useMaskedProxy || isHttpCleartext || wrapRes.forceProxy || (isWebCorsProxy && hasHdrs);
+
+                    if (needsEdgePlayProxy) {
                       const playTok = await signEdgeToken({
                         u: clientUname,
                         url: parsedStream.cleanUrl,
                         hdrs: parsedStream.headers,
                         exp: tokenExpMs
                       });
-                      let maskedDrm = rawDrm;
-                      if (rawDrm && !/^https?:\/\//i.test(rawDrm) && rawDrm.includes(":")) {
+                      let drmOut = rawDrm;
+                      let drmScheme = rawDrm ? "clearkey" : "";
+                      if (useMaskedProxy && rawDrm && !/^https?:\/\//i.test(rawDrm) && rawDrm.includes(":")) {
                         const drmTok = await signEdgeToken({
                           u: clientUname,
                           k: rawDrm,
                           exp: tokenExpMs
                         });
-                        maskedDrm = `${url.origin}/v1/drm?t=${encodeURIComponent(drmTok)}`;
+                        drmOut = `${url.origin}/v1/drm?t=${encodeURIComponent(drmTok)}`;
                       }
-                      return {
+                      const proxiedEntry = {
                         title: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
                         link: `${url.origin}/v1/play?t=${encodeURIComponent(playTok)}`,
-                        logo: cleanHttpsUrl(obj.logo),
+                        logo: chLogoClean,
                         type: typeof obj.scheme === "number" ? obj.scheme : (parsedStream.cleanUrl.includes(".mpd") ? 0 : 1),
-                        api: maskedDrm,
-                        drmScheme: maskedDrm ? "clearkey" : "",
+                        api: drmOut,
                         tokenApi: ""
                       };
+                      if (drmScheme) proxiedEntry.drmScheme = drmScheme;
+                      return proxiedEntry;
                     } else {
                       // NORMAL JSON (default) or SEALED PLV2 inner payload: standard direct playable JSON
                       const entry = {
                         title: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
                         link: parsedStream.cleanUrl,
-                        logo: cleanHttpsUrl(obj.logo),
+                        logo: chLogoClean,
                         type: typeof obj.scheme === "number" ? obj.scheme : (parsedStream.cleanUrl.includes(".mpd") ? 0 : 1),
                         api: rawDrm,
                         tokenApi: ""
                       };
-                      if (Object.keys(parsedStream.headers).length > 0) {
+                      if (hasHdrs) {
                         entry.headers = parsedStream.headers;
                         entry.stream_url = parsedStream.streamUrl;
                         if (parsedStream.headers["User-Agent"]) entry.userAgent = parsedStream.headers["User-Agent"];
@@ -2312,17 +2537,26 @@ export default {
             } catch (_) {}
           }
 
-          const eventImg = cleanHttpsUrl(ev.eventLogo);
+          const rawEvId = Number(ev.id || ev.eventId);
+          const prefEvId = Number.isInteger(rawEvId) && rawEvId > 0
+            ? rawEvId
+            : stableNumericId(linksPtr || `${eventName}|${tournamentCat}|${dateStr}|${timeStr}`, 100000, 799999999);
+          const stableEvId = allocUniqueId(usedEventIds, prefEvId);
+          const [eventImg, tAFlag, tBFlag] = await Promise.all([
+            sanitizeOutputImageUrl(ev.eventLogo, url.origin, tokenExpMs),
+            sanitizeOutputImageUrl(ev.teamAFlag, url.origin, tokenExpMs),
+            sanitizeOutputImageUrl(ev.teamBFlag, url.origin, tokenExpMs)
+          ]);
           formattedByIdx.set(idx, {
-            id: idx + 1,
+            id: stableEvId,
             title: eventName,
             image: eventImg,
-            cat: cleanStr(ev.category) || "Sports",
+            cat: tournamentCat || "Sports",
             eventInfo: {
               teamA,
               teamB,
-              teamAFlag: cleanHttpsUrl(ev.teamAFlag) || eventImg,
-              teamBFlag: cleanHttpsUrl(ev.teamBFlag) || eventImg,
+              teamAFlag: tAFlag || eventImg,
+              teamBFlag: tBFlag || eventImg,
               eventName,
               isHot: status === "Live" ? "1" : "0",
               Status: status,
@@ -2335,55 +2569,155 @@ export default {
       );
       const formattedEvents = targetList.map((item) => formattedByIdx.get(item.idx)).filter(Boolean);
 
+      const usedHlIds = new Set();
       const cleanHighlights = wantHl
-        ? (Array.isArray(rawHighlights) ? rawHighlights : [])
-            .map((w, idx) => {
+        ? (await Promise.all(
+            (Array.isArray(rawHighlights) ? rawHighlights : []).map(async (w, idx) => {
               const h = w && w.highlight ? safeJsonParse(w.highlight, null) : w;
               if (!h || h.visible === false) return null;
-              const img = cleanHttpsUrl(h.eventLogo);
+              const rawLinksPtr = cleanStr(h.links || h.url || h.videoUrl).replace(/^\/+/, "");
+              const hlTitle = cleanDisplayBrand(h.eventName) || "Highlight";
+              const hlCat = cleanDisplayBrand(h.category) || "Sports";
+              const tA = cleanDisplayBrand(h.teamAName);
+              const tB = cleanDisplayBrand(h.teamBName);
+              const [img, flA, flB] = await Promise.all([
+                sanitizeOutputImageUrl(h.eventLogo, url.origin, tokenExpMs),
+                sanitizeOutputImageUrl(h.teamAFlag, url.origin, tokenExpMs),
+                sanitizeOutputImageUrl(h.teamBFlag, url.origin, tokenExpMs)
+              ]);
+              const prefHlId = stableNumericId(rawLinksPtr || `${hlTitle}|${tA}|${tB}|${cleanStr(h.date)}`, 100000, 799999999);
               const outHl = {
-                id: idx + 1,
-                title: cleanStr(h.eventName) || "Highlight",
+                id: allocUniqueId(usedHlIds, prefHlId),
+                title: hlTitle,
                 image: img,
-                cat: cleanStr(h.category) || "Sports",
-                teamA: cleanStr(h.teamAName),
-                teamB: cleanStr(h.teamBName),
-                teamAFlag: cleanHttpsUrl(h.teamAFlag) || img,
-                teamBFlag: cleanHttpsUrl(h.teamBFlag) || img,
+                cat: hlCat,
+                teamA: tA,
+                teamB: tB,
+                teamAFlag: flA || img,
+                teamBFlag: flB || img,
                 teamAGoals: cleanStr(h.teamAGoals),
                 teamBGoals: cleanStr(h.teamBGoals),
                 date: cleanStr(h.date),
                 time: cleanStr(h.time)
               };
-              if (!useMaskedProxy) {
-                outHl.links = cleanStr(h.links || h.url || h.videoUrl).replace(/^\/+/, "");
+              let resolvedHlStreams = [];
+              if (idx < hlResolveMax && rawLinksPtr && !/^https?:\/\//i.test(rawLinksPtr)) {
+                try {
+                  const hRaw = await fetchUpstreamPath(rawLinksPtr, 60000);
+                  const hDec = await decryptPlayzPayload(hRaw);
+                  const hArr = safeJsonParse(hDec, []);
+                  if (Array.isArray(hArr)) {
+                    for (const hi of hArr) {
+                      const ps = parsePipeLinkAndHeaders(hi && hi.link, hi || {});
+                      if (!ps.cleanUrl || isDeadOrPlaceholderUrl(ps.cleanUrl)) continue;
+                      let linkOut = ps.cleanUrl;
+                      if (useMaskedProxy || ps.cleanUrl.toLowerCase().startsWith("http://") || /playz/i.test(ps.cleanUrl) || (isWebCorsProxy && Object.keys(ps.headers).length > 0)) {
+                        const tok = await signEdgeToken({ u: clientUname, url: ps.cleanUrl, hdrs: ps.headers, exp: tokenExpMs });
+                        linkOut = `${url.origin}/v1/play?t=${encodeURIComponent(tok)}`;
+                      }
+                      resolvedHlStreams.push({
+                        title: cleanDisplayBrand(hi.name || hi.title) || `Highlight`,
+                        link: linkOut,
+                        type: ps.cleanUrl.includes(".mpd") ? 0 : 1
+                      });
+                    }
+                  }
+                } catch (_) {}
+              } else if (/^https?:\/\//i.test(rawLinksPtr) && !isDeadOrPlaceholderUrl(rawLinksPtr)) {
+                resolvedHlStreams.push({ title: "Highlight", link: rawLinksPtr, type: 1 });
+              }
+              if (resolvedHlStreams.length > 0) {
+                outHl.links = resolvedHlStreams[0].link;
+                outHl.channels_data = resolvedHlStreams;
+              } else if (!useMaskedProxy && rawLinksPtr && !/\.txt$/i.test(rawLinksPtr)) {
+                outHl.links = rawLinksPtr;
               }
               return outHl;
             })
-            .filter(Boolean)
+          )).filter(Boolean)
         : [];
 
+      const usedChIds = new Set();
       const cleanChannels = wantCh
-        ? (Array.isArray(rawChannels) ? rawChannels : [])
-            .map((w, idx) => {
+        ? (await Promise.all(
+            (Array.isArray(rawChannels) ? rawChannels : []).map(async (w) => {
               const c = w && w.cat ? safeJsonParse(w.cat, null) : w;
               if (!c || c.visible === false) return null;
+              const chName = cleanDisplayBrand(c.name) || "Channel";
+              const chType = cleanStr(c.type) || "live";
               return {
-                id: idx + 1,
-                name: cleanDisplayBrand(c.name) || "Channel",
-                logo: cleanHttpsUrl(c.logo),
-                type: cleanStr(c.type) || "live"
+                id: allocUniqueId(usedChIds, stableNumericId(`ch:${chName}|${chType}`, 1000, 89000)),
+                name: chName,
+                logo: await sanitizeOutputImageUrl(c.logo, url.origin, tokenExpMs),
+                type: chType
               };
             })
-            .filter(Boolean)
+          )).filter(Boolean)
         : [];
 
       // Merge Admin Panel KV Custom Matches & Stream Overrides so Buyers/Users always receive future/custom admin matches
+      const adminCustomChannels = [];
       try {
         const adminCatalog = await loadAppCloudCatalog(env);
         const hiddenTitles = new Set();
         const adminCustomEvents = [];
         for (const doc of Object.values(adminCatalog || {})) {
+          if (doc && doc.itemType === "channel" && doc.payloadJson) {
+            const c = safeJsonParse(doc.payloadJson, null);
+            if (!c || c.isEnabled === false || c.deleted) continue;
+            const chRawStreams = Array.isArray(c.streams) ? c.streams : [];
+            const chMappedStreams = (await Promise.all(chRawStreams.map(async (s, sIdx) => {
+              if (!s || s.isEnabled === false) return null;
+              const decUrl = await decryptPlv1Text(s.url);
+              if (!/^https?:\/\//i.test(decUrl)) return null;
+              const decDrm = s.drmLicense ? await decryptPlv1Text(s.drmLicense) : "";
+              const parsedS = parsePipeLinkAndHeaders(decUrl, s);
+              if (useMaskedProxy) {
+                const playTok = await signEdgeToken({ u: clientUname, url: parsedS.cleanUrl, hdrs: parsedS.headers, exp: tokenExpMs });
+                let maskedDrm = decDrm;
+                if (decDrm && !/^https?:\/\//i.test(decDrm) && decDrm.includes(":")) {
+                  const drmTok = await signEdgeToken({ u: clientUname, k: decDrm, exp: tokenExpMs });
+                  maskedDrm = `${url.origin}/v1/drm?t=${encodeURIComponent(drmTok)}`;
+                }
+                return {
+                  title: cleanDisplayBrand(s.name) || cleanDisplayBrand(c.name) || `Server ${sIdx + 1}`,
+                  link: `${url.origin}/v1/play?t=${encodeURIComponent(playTok)}`,
+                  logo: cleanHttpsUrl(c.logoUrl),
+                  type: parsedS.cleanUrl.includes(".mpd") ? 0 : 1,
+                  api: maskedDrm,
+                  drmScheme: maskedDrm ? "clearkey" : "",
+                  tokenApi: ""
+                };
+              } else {
+                const entry = {
+                  title: cleanDisplayBrand(s.name) || cleanDisplayBrand(c.name) || `Server ${sIdx + 1}`,
+                  link: parsedS.cleanUrl,
+                  logo: cleanHttpsUrl(c.logoUrl),
+                  type: parsedS.cleanUrl.includes(".mpd") ? 0 : 1,
+                  api: decDrm,
+                  tokenApi: ""
+                };
+                if (Object.keys(parsedS.headers).length > 0) {
+                  entry.headers = parsedS.headers;
+                  entry.stream_url = parsedS.streamUrl;
+                  if (parsedS.headers["User-Agent"]) entry.userAgent = parsedS.headers["User-Agent"];
+                  if (parsedS.headers["Referer"]) entry.referer = parsedS.headers["Referer"];
+                  if (parsedS.headers["Origin"]) entry.origin = parsedS.headers["Origin"];
+                  if (parsedS.headers["Cookie"]) entry.cookie = parsedS.headers["Cookie"];
+                }
+                return entry;
+              }
+            }))).filter(Boolean);
+            if (chMappedStreams.length > 0) {
+              adminCustomChannels.push({
+                name: cleanDisplayBrand(c.name) || cleanStr(doc.title) || "Live TV",
+                category: cleanStr(c.category) || "LIVE TV",
+                logo: cleanHttpsUrl(c.logoUrl),
+                streams: chMappedStreams
+              });
+            }
+            continue;
+          }
           if (!doc || doc.itemType !== "match" || !doc.payloadJson) continue;
           const m = safeJsonParse(doc.payloadJson, null);
           if (!m || m.isHighlightItem) continue;
@@ -2434,6 +2768,10 @@ export default {
               if (Object.keys(parsedS.headers).length > 0) {
                 entry.headers = parsedS.headers;
                 entry.stream_url = parsedS.streamUrl;
+                if (parsedS.headers["User-Agent"]) entry.userAgent = parsedS.headers["User-Agent"];
+                if (parsedS.headers["Referer"]) entry.referer = parsedS.headers["Referer"];
+                if (parsedS.headers["Origin"]) entry.origin = parsedS.headers["Origin"];
+                if (parsedS.headers["Cookie"]) entry.cookie = parsedS.headers["Cookie"];
               }
               return entry;
             }
@@ -2442,16 +2780,21 @@ export default {
           const stRaw = String(m.status || "LIVE").toUpperCase();
           const stMapped = stRaw === "LIVE" ? "Live" : (stRaw === "FINISHED" ? "Finish" : "Upcoming");
           const sMs = Number(m.startTimeEpochMs) || 0;
+          const [adImg, adFl1, adFl2] = await Promise.all([
+            sanitizeOutputImageUrl(m.bannerImageUrl, url.origin, tokenExpMs),
+            sanitizeOutputImageUrl(m.team1FlagUrl, url.origin, tokenExpMs),
+            sanitizeOutputImageUrl(m.team2FlagUrl, url.origin, tokenExpMs)
+          ]);
           adminCustomEvents.push({
-            id: 9000 + adminCustomEvents.length + 1,
+            id: allocUniqueId(usedEventIds, stableNumericId(`admin:${doc.id || matchTitle}`, 900000000, 99999999)),
             title: matchTitle,
-            image: cleanHttpsUrl(m.bannerImageUrl) || cleanHttpsUrl(m.team1FlagUrl),
+            image: adImg || adFl1,
             cat: cleanStr(m.tournament) || cleanStr(m.sport) || "Sports",
             eventInfo: {
               teamA: t1,
               teamB: t2,
-              teamAFlag: cleanHttpsUrl(m.team1FlagUrl),
-              teamBFlag: cleanHttpsUrl(m.team2FlagUrl),
+              teamAFlag: adFl1,
+              teamBFlag: adFl2,
               eventName: matchTitle,
               isHot: m.isPinned || stMapped === "Live" ? "1" : "0",
               Status: stMapped,
@@ -2487,6 +2830,94 @@ export default {
           }
         }
       } catch (_) {}
+
+      if (isM3uPath) {
+        const cleanAttr = (v) => String(v || "").replace(/[\r\n]+/g, " ").replace(/"/g, "'").trim();
+        const cleanLineVal = (v) => String(v || "").replace(/[\r\n]+/g, " ").trim();
+        const m3uLines = [
+          `#EXTM3U`,
+          `# PlayLive API M3U Playlist | User: ${cleanLineVal(clientUname)} | Plan: ${cleanLineVal(lic.planName || "30 Days Plan")}`
+        ];
+        const appendM3uEntry = async (ch, groupTitle, displayTitle, fallbackLogo) => {
+          if (!ch || !ch.link || !/^https?:\/\//i.test(ch.link)) return;
+          const hdrs = (ch.headers && typeof ch.headers === "object") ? { ...ch.headers } : {};
+          if (ch.userAgent && !hdrs["User-Agent"]) hdrs["User-Agent"] = ch.userAgent;
+          if (ch.referer && !hdrs["Referer"]) hdrs["Referer"] = ch.referer;
+          if (ch.origin && !hdrs["Origin"]) hdrs["Origin"] = ch.origin;
+          if (ch.cookie && !hdrs["Cookie"]) hdrs["Cookie"] = ch.cookie;
+
+          const logoVal = cleanAttr(ch.logo || fallbackLogo || "");
+          const grpVal = cleanAttr(groupTitle || "Live Sports");
+          const titleVal = cleanLineVal(displayTitle || ch.title || "Live Stream");
+          const drmVal = cleanLineVal(ch.api || "");
+          const hasCookie = Boolean(hdrs["Cookie"]);
+
+          // FalconCast & many IPTV players do not parse #EXTVLCOPT:http-cookie; route Cookie streams through /v1/play
+          let outUrl = cleanLineVal(ch.link);
+          let proxiedViaEdge = useMaskedProxy;
+          if (!useMaskedProxy && hasCookie) {
+            const playTok = await signEdgeToken({ u: clientUname, url: ch.link, hdrs, exp: tokenExpMs });
+            outUrl = `${url.origin}/v1/play?t=${encodeURIComponent(playTok)}`;
+            proxiedViaEdge = true;
+          }
+
+          m3uLines.push(`#EXTINF:-1 tvg-logo="${logoVal}" group-title="${grpVal}",${titleVal}`);
+          if (drmVal) {
+            m3uLines.push(`#KODIPROP:inputstream.adaptive.license_type=${cleanLineVal(ch.drmScheme) || "clearkey"}`);
+            m3uLines.push(`#KODIPROP:inputstream.adaptive.license_key=${drmVal}`);
+          }
+          if (!proxiedViaEdge) {
+            if (hdrs["User-Agent"]) m3uLines.push(`#EXTVLCOPT:http-user-agent=${cleanLineVal(hdrs["User-Agent"])}`);
+            if (hdrs["Referer"]) m3uLines.push(`#EXTVLCOPT:http-referer=${cleanLineVal(hdrs["Referer"])}`);
+            if (hdrs["Origin"]) m3uLines.push(`#EXTVLCOPT:http-origin=${cleanLineVal(hdrs["Origin"])}`);
+          }
+          m3uLines.push(outUrl);
+        };
+
+        const liveEvents = formattedEvents.filter((e) => e && e.eventInfo?.Status === "Live" && Array.isArray(e.channels_data) && e.channels_data.length > 0);
+        const upcomingEvents = formattedEvents.filter((e) => e && e.eventInfo?.Status === "Upcoming" && Array.isArray(e.channels_data) && e.channels_data.length > 0);
+        const otherEvents = formattedEvents.filter((e) => e && e.eventInfo?.Status !== "Live" && e.eventInfo?.Status !== "Upcoming" && Array.isArray(e.channels_data) && e.channels_data.length > 0);
+
+        for (const ev of liveEvents) {
+          const grp = `LIVE: ${ev.title}`;
+          for (const ch of ev.channels_data) {
+            await appendM3uEntry(ch, grp, `${ev.title} - ${ch.title || "Stream"}`, ev.image || ev.eventInfo?.teamAFlag);
+          }
+        }
+        if (wantCh && adminCustomChannels.length > 0) {
+          for (const c of adminCustomChannels) {
+            const grp = `TV: ${c.category || "LIVE TV"}`;
+            for (const s of c.streams) {
+              const sLabel = s.title && s.title !== c.name ? `${c.name} (${s.title})` : c.name;
+              await appendM3uEntry(s, grp, sLabel, c.logo);
+            }
+          }
+        }
+        for (const ev of upcomingEvents) {
+          const grp = `UPCOMING: ${ev.title}`;
+          for (const ch of ev.channels_data) {
+            await appendM3uEntry(ch, grp, `${ev.title} - ${ch.title || "Stream"}`, ev.image || ev.eventInfo?.teamAFlag);
+          }
+        }
+        for (const ev of otherEvents) {
+          const grp = `REPLAY: ${ev.title}`;
+          for (const ch of ev.channels_data) {
+            await appendM3uEntry(ch, grp, `${ev.title} - ${ch.title || "Stream"}`, ev.image || ev.eventInfo?.teamAFlag);
+          }
+        }
+
+        return new Response(m3uLines.join("\n") + "\n", {
+          status: 200,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Api-Key, X-Username, X-App-Package",
+            "Content-Type": "audio/x-mpegurl; charset=utf-8",
+            "Content-Disposition": 'inline; filename="playlist.m3u"',
+            "Cache-Control": "no-store"
+          }
+        });
+      }
 
       const updatedStr = fmtUtc(nowMs);
       const responsePayload = {
