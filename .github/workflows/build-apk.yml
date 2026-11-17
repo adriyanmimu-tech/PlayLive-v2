@@ -45,7 +45,7 @@ jobs:
           SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" "platform-tools" "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
           fi
 
       - name: Setup Gradle 9.3.1
@@ -106,7 +106,8 @@ jobs:
 
       - name: Build Debug & Release APKs
         run: |
-          gradle :app:assembleDebug :app:assembleRelease -PenableR8Release=true --no-daemon --stacktrace
+          gradle :app:assembleDebug --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain --stacktrace
+          gradle :app:assembleRelease -PenableR8Release=true --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain --stacktrace
 
       - name: Prepare Output APKs
         run: |

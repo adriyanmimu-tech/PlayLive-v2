@@ -27,5 +27,14 @@
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 
+# Jetpack Credential Manager & Google Identity (Google Sign-In in Release APKs)
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn androidx.credentials.**
+-dontwarn com.google.android.libraries.identity.googleid.**
+-dontwarn org.jspecify.**
+-dontwarn com.google.errorprone.**
+-dontwarn javax.inject.**
+
 # Kotlinx Coroutines
 -dontwarn kotlinx.coroutines.**
