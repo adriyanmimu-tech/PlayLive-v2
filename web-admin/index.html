@@ -1928,15 +1928,18 @@
       return { fbLoaded, fbCount: fbItems.length, kvOk, clientsCount: kvClients.length };
     };
 
-    // Sync Live Feed (via Cloudflare Edge Worker first -> Firebase Firestore fallback)
+    // Sync Live Feed (Playz + CREX International Cricket + ESPN Top Football -> exact APK match IDs!)
     window.syncPlayzLiveFeed = async () => {
       try {
         if (kvAuthorized || getAdminSecret() || isHostedSameOrigin()) {
           const data = await adminFetch("/api/admin/live-feed", { method: "GET" });
           const ev = parseRawEventsArray(data.events);
+          const extra = Array.isArray(data.extraMatches) ? data.extraMatches : [];
           const hl = parseRawHighlightsArray(data.highlights);
           const ch = parseRawChannelsArray(data.channels);
-          if (ev.length) serverMatches = ev;
+          const rankStatus = (s) => (s === "LIVE" ? 0 : s === "UPCOMING" ? 1 : 2);
+          const combined = [...extra, ...ev].sort((a, b) => rankStatus(a.status) - rankStatus(b.status));
+          if (combined.length) serverMatches = combined;
           if (hl.length) serverHighlights = hl;
           if (ch.length) serverChannels = ch;
           renderActiveScreen();
@@ -2702,6 +2705,14 @@
         firebase.initializeApp(FIREBASE_WEB_CONFIG);
       }
       if (window.firebase && firebase.auth) {
+        firebase.auth().getRedirectResult().then((res) => {
+          if (res && res.user) {
+            fbCurrentUser = res.user;
+            updateFirebaseUiState();
+            showToast(`✓ Firebase signed in: ${res.user.email || "Admin"}`);
+            window.refreshEverything();
+          }
+        }).catch(() => {});
         firebase.auth().onAuthStateChanged((user) => {
           fbCurrentUser = user || null;
           updateFirebaseUiState();
@@ -2721,7 +2732,7 @@
         if (inBtn) inBtn.style.display = "none";
         if (outBtn) outBtn.style.display = "inline-flex";
       } else {
-        badge.textContent = "Firebase: Standby";
+        badge.textContent = "Firebase: Read-Only";
         badge.style.borderColor = "rgba(255,184,0,0.5)";
         badge.style.color = "#ffb800";
         if (inBtn) inBtn.style.display = "inline-flex";
@@ -2734,15 +2745,22 @@
       if (location.protocol === "file:") {
         return showToast("Google Sign-In requires https:// (open from your workers.dev Admin URL).", true);
       }
+      const provider = new firebase.auth.GoogleAuthProvider();
       try {
-        const provider = new firebase.auth.GoogleAuthProvider();
         const res = await firebase.auth().signInWithPopup(provider);
         fbCurrentUser = res.user;
         updateFirebaseUiState();
         showToast(`✓ Firebase signed in: ${res.user?.email || "Admin"}`);
         window.refreshEverything();
       } catch (e) {
+        const code = e?.code || "";
         const msg = e?.message || String(e);
+        if (code === "auth/popup-blocked" || code === "auth/popup-closed-by-user" || msg.includes("popup-blocked")) {
+          try {
+            await firebase.auth().signInWithRedirect(provider);
+            return;
+          } catch (_) {}
+        }
         if (msg.includes("unauthorized-domain")) {
           showToast(`Add '${location.hostname}' in Firebase Console → Auth → Authorized domains.`, true);
         } else {
@@ -3568,14 +3586,10 @@
               isDefault: true, isEnabled: true, priorityOrder: 1, isBackup: false
             }]
           };
-          await adminFetch("/api/admin/cloud-item", {
-            method: "POST",
-            body: JSON.stringify({ id: `channel_${id}`, itemType: "channel", title: ch.title, payloadJson: JSON.stringify(payload) })
-          });
+          await saveCloudCatalogDoc(`channel_${id}`, "channel", ch.title, payload);
           count++;
         }
-        await window.syncAdminCloudItems();
-        showToast(`✓ Published ${count} Channel(s) to PlayLive v2.2.0 APK!`);
+        showToast(`✓ Published ${count} Channel(s) to Firebase + APK!`);
       } catch (e) { handleCloudWriteError(e); }
     };
 

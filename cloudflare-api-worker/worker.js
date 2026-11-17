@@ -874,6 +874,215 @@ function fmtUtc(ms) {
   return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000`;
 }
 
+const CREX_ADMIN_TEAM_NAMES = {
+  O: "India", P: "South Africa", Q: "Australia", R: "New Zealand", S: "England",
+  T: "Sri Lanka", U: "Pakistan", V: "West Indies", VO: "West Indies", VL: "England",
+  VN: "South Africa", VK: "Australia", W: "Bangladesh", X: "Zimbabwe", Y: "Afghanistan",
+  Z: "Ireland", N: "UAE", "11": "UAE", "12": "Netherlands", "15": "Oman",
+  "16": "India Women", "19": "Nepal", "1H": "New Zealand Women", "1I": "Australia Women",
+  "1J": "England Women", "1K": "South Africa Women", "1L": "West Indies Women",
+  "1M": "Pakistan Women", "1N": "Sri Lanka Women", "1O": "Bangladesh Women",
+  "6I": "Zimbabwe Women", "6V": "Kenya", "6W": "Scotland", "6X": "Namibia",
+  "70": "Canada", "71": "USA", "73": "Hong Kong", "74": "Malaysia", "75": "Singapore",
+  "8X": "Papua New Guinea"
+};
+
+const CREX_TEAM_FLAG_ISO = {
+  "india": "in", "south africa": "za", "australia": "au", "new zealand": "nz",
+  "england": "gb-eng", "sri lanka": "lk", "pakistan": "pk", "bangladesh": "bd",
+  "zimbabwe": "zw", "afghanistan": "af", "ireland": "ie", "uae": "ae",
+  "netherlands": "nl", "oman": "om", "nepal": "np", "scotland": "gb-sct",
+  "namibia": "na", "usa": "us", "canada": "ca", "kenya": "ke"
+};
+
+function getCrexFlagUrl(teamName) {
+  const base = String(teamName || "").toLowerCase().replace(/\s+women$/i, "").trim();
+  const iso = CREX_TEAM_FLAG_ISO[base];
+  return iso ? `https://flagcdn.com/w80/${iso}.png` : "";
+}
+
+function fmtDhakaParts(epochMs) {
+  if (!epochMs || epochMs <= 0) return { timeText: "Live Now", dateText: "" };
+  try {
+    const d = new Date(epochMs);
+    const timeText = d.toLocaleTimeString("en-US", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", hour12: true });
+    const dateText = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+    return { timeText, dateText };
+  } catch (_) {
+    return { timeText: "Live Now", dateText: "" };
+  }
+}
+
+async function fetchJsonWithTimeout(url, opts = {}, timeoutMs = 4500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...opts, signal: ctrl.signal });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAdminCrexAndEspnMatches() {
+  const espnLeagues = [
+    { id: "uefa.champions", name: "UEFA Champions League" },
+    { id: "eng.1", name: "English Premier League" },
+    { id: "esp.1", name: "LALIGA" },
+    { id: "ita.1", name: "Serie A" },
+    { id: "ger.1", name: "Bundesliga" },
+    { id: "fra.1", name: "Ligue 1" },
+    { id: "uefa.europa", name: "UEFA Europa League" },
+    { id: "fifa.worldq.uefa", name: "WC Qualifiers UEFA" },
+    { id: "fifa.worldq.conmebol", name: "WC Qualifiers CONMEBOL" },
+    { id: "fifa.worldq.afc", name: "WC Qualifiers AFC" },
+    { id: "fifa.friendly", name: "International Friendly" }
+  ];
+
+  const [crexLiveJson, crexSchedJson, ...espnJsons] = await Promise.all([
+    fetchJsonWithTimeout("https://api.goscorer.com/api/v3/getLiveMatches", { headers: { Accept: "application/json" } }),
+    fetchJsonWithTimeout("https://oc.crickapi.com/oc/getHomeUpcomingMatchesCE", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ type: 1 })
+    }),
+    ...espnLeagues.map((lg) =>
+      fetchJsonWithTimeout(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg.id}/scoreboard`, { headers: { Accept: "application/json" } })
+        .then((j) => ({ lg, j }))
+    )
+  ]);
+
+  const out = [];
+  const seenIds = new Set();
+
+  // 1. CREX Live Matches (dict keyed by matchId, e.g. "10M9" for BAN vs SA Test)
+  if (crexLiveJson && typeof crexLiveJson === "object" && !Array.isArray(crexLiveJson)) {
+    const nowMs = Date.now();
+    for (const [matchKey, obj] of Object.entries(crexLiveJson)) {
+      if (!obj || typeof obj !== "object") continue;
+      const t1Key = cleanStr(obj.b).replace(/^\^/, "");
+      const t2Key = cleanStr(obj.c).replace(/^\^/, "");
+      const t1Name = CREX_ADMIN_TEAM_NAMES[t1Key];
+      const t2Name = CREX_ADMIN_TEAM_NAMES[t2Key];
+      if (!t1Name || !t2Name) continue; // Only known senior international teams matching APK filter
+
+      const ifs = cleanStr(obj.ifs).toUpperCase();
+      const resText = cleanStr(obj.res);
+      const finishTime = Number(obj.finishTime || 0);
+      const dCode = Number(obj.d ?? -1);
+      const hasScore = Boolean(cleanStr(obj.j) || cleanStr(obj.k) || cleanStr(obj.l) || cleanStr(obj.m));
+      const isCompleted = finishTime > 0 || ifs === "C" || ifs === "F" || /\bwon\b|abandoned|no result|drawn|tied/i.test(resText);
+      const startMs = Number(obj.ti || obj.fdst || 0);
+      const isNotStarted = !isCompleted && (ifs === "NS" || (dCode === 1 && !hasScore) || (!hasScore && startMs > nowMs));
+      const status = isCompleted ? "FINISHED" : (isNotStarted ? "UPCOMING" : "LIVE");
+
+      const format = cleanStr(obj.fo) || "Cricket";
+      const board = cleanStr(obj.cb) || "ICC";
+      const { timeText, dateText } = fmtDhakaParts(startMs || nowMs);
+      seenIds.add(matchKey);
+      out.push({
+        id: matchKey,
+        sport: "CRICKET",
+        categoryLabel: "Cricket",
+        tournament: `${board} • ${format} Series`,
+        eventLogo: "",
+        team1Name: t1Name,
+        team2Name: t2Name,
+        team1FlagUrl: getCrexFlagUrl(t1Name),
+        team2FlagUrl: getCrexFlagUrl(t2Name),
+        status,
+        timeText: resText || timeText,
+        dateText,
+        matchTime: `${timeText}${dateText ? " | " + dateText : ""}`,
+        epochMs: startMs || nowMs,
+        provider: "CREX",
+        streams: []
+      });
+    }
+  }
+
+  // 2. CREX Upcoming Matches
+  if (Array.isArray(crexSchedJson)) {
+    const fmtLabelMap = { 1: "ODI", 2: "T20I", 3: "Test", 4: "T10" };
+    for (const dayBucket of crexSchedJson.slice(0, 3)) {
+      for (const m of dayBucket?.m || []) {
+        const t1Key = cleanStr(m.t1f).replace(/^\^/, "");
+        const t2Key = cleanStr(m.t2f).replace(/^\^/, "");
+        const t1Name = CREX_ADMIN_TEAM_NAMES[t1Key];
+        const t2Name = CREX_ADMIN_TEAM_NAMES[t2Key];
+        if (!t1Name || !t2Name) continue;
+        const mId = cleanStr(m.mf || m.id);
+        if (!mId || seenIds.has(mId)) continue;
+        seenIds.add(mId);
+        const startMs = Number(m.t || 0);
+        const fmt = fmtLabelMap[Number(m.ft)] || "Cricket";
+        const { timeText, dateText } = fmtDhakaParts(startMs);
+        out.push({
+          id: mId,
+          sport: "CRICKET",
+          categoryLabel: "Cricket",
+          tournament: `INTERNATIONAL • ${fmt}`,
+          eventLogo: "",
+          team1Name: t1Name,
+          team2Name: t2Name,
+          team1FlagUrl: getCrexFlagUrl(t1Name),
+          team2FlagUrl: getCrexFlagUrl(t2Name),
+          status: startMs > 0 && startMs <= Date.now() ? "LIVE" : "UPCOMING",
+          timeText,
+          dateText,
+          matchTime: `${timeText}${dateText ? " | " + dateText : ""}`,
+          epochMs: startMs || Date.now(),
+          provider: "CREX",
+          streams: []
+        });
+      }
+    }
+  }
+
+  // 3. ESPN Top Football Scoreboards
+  for (const { lg, j } of espnJsons) {
+    for (const ev of j?.events || []) {
+      const comp = Array.isArray(ev.competitions) ? ev.competitions[0] : null;
+      const comps = Array.isArray(comp?.competitors) ? comp.competitors : [];
+      const home = comps.find((c) => c.homeAway === "home") || comps[0];
+      const away = comps.find((c) => c.homeAway === "away") || comps[1];
+      const t1 = cleanStr(home?.team?.shortDisplayName || home?.team?.displayName);
+      const t2 = cleanStr(away?.team?.shortDisplayName || away?.team?.displayName);
+      if (!t1 || !t2 || !ev.id) continue;
+      const mId = `espn-${ev.id}`;
+      if (seenIds.has(mId)) continue;
+      seenIds.add(mId);
+      const st = cleanStr(comp?.status?.type?.state || ev?.status?.type?.state).toLowerCase();
+      const status = st === "in" ? "LIVE" : (st === "post" ? "FINISHED" : "UPCOMING");
+      const epochMs = Date.parse(ev.date || "") || Date.now();
+      const { timeText, dateText } = fmtDhakaParts(epochMs);
+      out.push({
+        id: mId,
+        sport: "FOOTBALL",
+        categoryLabel: "Football",
+        tournament: `FOOTBALL | ${lg.name.toUpperCase()}`,
+        eventLogo: cleanStr(j?.leagues?.[0]?.logos?.[0]?.href || home?.team?.logo),
+        team1Name: t1,
+        team2Name: t2,
+        team1FlagUrl: cleanStr(home?.team?.logo),
+        team2FlagUrl: cleanStr(away?.team?.logo),
+        status,
+        timeText,
+        dateText,
+        matchTime: `${timeText}${dateText ? " | " + dateText : ""}`,
+        epochMs,
+        provider: "ESPN",
+        streams: []
+      });
+    }
+  }
+
+  return out;
+}
+
 // ============================================================================
 // TELEGRAM BOT ADMIN ENGINE
 // ============================================================================
@@ -1939,10 +2148,11 @@ export default {
         return jsonResponse({ ok: true, license: reg[uname] });
       }
       if (url.pathname === "/api/admin/live-feed" && request.method === "GET") {
-        const [evRaw, hlRaw, chRaw] = await Promise.all([
+        const [evRaw, hlRaw, chRaw, extraMatches] = await Promise.all([
           fetchUpstreamPath("events.txt", 30000),
           fetchUpstreamPath("highlights.txt", 60000),
-          fetchUpstreamPath("categories.txt", 60000)
+          fetchUpstreamPath("categories.txt", 60000),
+          fetchAdminCrexAndEspnMatches().catch(() => [])
         ]);
         const [evStr, hlStr, chStr] = await Promise.all([
           decryptPlayzPayload(evRaw),
@@ -1955,6 +2165,7 @@ export default {
         return jsonResponse({
           ok: true,
           events: Array.isArray(eventsArr) ? eventsArr : [],
+          extraMatches: Array.isArray(extraMatches) ? extraMatches : [],
           highlights: Array.isArray(highlightsArr) ? highlightsArr : [],
           channels: Array.isArray(channelsArr) ? channelsArr : []
         });
