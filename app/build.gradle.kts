@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.footballtv.kpqwle"
     minSdk = 24
     targetSdk = 35
-    versionCode = 13
-    versionName = "2.2.0"
+    versionCode = 14
+    versionName = "2.2.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -109,10 +109,9 @@ dependencies {
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
-  // Commented out unused Google Sign-In UI dependencies (users do not need to log in on the Android app)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.okhttp)

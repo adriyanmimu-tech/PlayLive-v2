@@ -39,7 +39,7 @@ class CloudSyncRepository(
 
     /**
      * Real-time stream of public cloud catalog items (matches, channels, and global config)
-     * pushed from the Admin Panel or Firebase Console / Web Server.
+     * pushed from the Admin Panel or Backup Server / Firebase Console.
      */
     fun observePublicCatalogItems(): Flow<List<CloudCatalogItem>> {
         val path = "cloud_items"
@@ -79,10 +79,12 @@ class CloudSyncRepository(
     }
 
     suspend fun addFavorite(itemId: String, itemType: String, title: String): Result<String> {
-        val uid = requireUserId()
-        val safeFavId = sanitizeDocId("${itemType}_$itemId")
-        val docRef = db.collection("users").document(uid).collection("favorites").document(safeFavId)
+        var docPath = "users/unknown/favorites"
         return try {
+            val uid = requireUserId()
+            val safeFavId = sanitizeDocId("${itemType}_$itemId")
+            val docRef = db.collection("users").document(uid).collection("favorites").document(safeFavId)
+            docPath = docRef.path
             val payload = mapOf(
                 "userId" to uid,
                 "itemId" to itemId.take(128),
@@ -96,22 +98,24 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
     }
 
     suspend fun removeFavorite(favId: String): Result<Unit> {
-        val uid = requireUserId()
-        val safeFavId = sanitizeDocId(favId)
-        val docRef = db.collection("users").document(uid).collection("favorites").document(safeFavId)
+        var docPath = "users/unknown/favorites"
         return try {
+            val uid = requireUserId()
+            val safeFavId = sanitizeDocId(favId)
+            val docRef = db.collection("users").document(uid).collection("favorites").document(safeFavId)
+            docPath = docRef.path
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -130,9 +134,10 @@ class CloudSyncRepository(
     }
 
     suspend fun getUserFavorites(): Result<List<UserFavorite>> {
-        val uid = requireUserId()
-        val path = "users/$uid/favorites"
+        var path = "users/unknown/favorites"
         return try {
+            val uid = requireUserId()
+            path = "users/$uid/favorites"
             val snap = db.collection("users").document(uid).collection("favorites")
                 .whereEqualTo("userId", uid)
                 .get()
@@ -156,10 +161,10 @@ class CloudSyncRepository(
         title: String,
         payloadJson: String
     ): Result<String> {
-        val uid = requireUserId()
         val docId = sanitizeDocId("${itemType}_$rawItemId")
         val docRef = db.collection("cloud_items").document(docId)
         return try {
+            val uid = auth.currentUser?.uid ?: "unauthenticated"
             val existingSnap = try {
                 docRef.get().await()
             } catch (_: Exception) {
@@ -204,10 +209,10 @@ class CloudSyncRepository(
     }
 
     suspend fun deletePublicCatalogItem(rawItemId: String, itemType: String): Result<Unit> {
-        requireUserId()
         val docId = sanitizeDocId("${itemType}_$rawItemId")
         val docRef = db.collection("cloud_items").document(docId)
         return try {
+            requireUserId()
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

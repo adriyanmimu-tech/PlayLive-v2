@@ -23,8 +23,9 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'adriyanmimu@gmail.com' &&
-        request.auth.token.email_verified == true;
+        request.auth.token.email_verified == true &&
+        (request.auth.token.email == 'alaminmezo36@gmail.com' ||
+         request.auth.token.email == 'adriyanmimu@gmail.com');
     }
 
     function isValidUserFavorite(data, userId) {
@@ -67,7 +68,7 @@ service cloud.firestore {
 
     match /users/{userId}/favorites/{favId} {
       allow get: if isSignedIn() && isValidId(userId) && isValidId(favId) && request.auth.uid == userId;
-      allow list: if isSignedIn() && request.auth.uid == userId && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && request.auth.uid == userId;
 
       allow create: if isSignedIn() &&
         isValidId(userId) &&

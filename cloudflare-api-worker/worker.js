@@ -16,8 +16,8 @@
  *   GET /telegram/setup?secret=YOUR_ADMIN_ID
  */
 
-const FIRESTORE_PROJECT_ID = "gen-lang-client-0906457422";
-const FIRESTORE_DB_ID = "ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7";
+const FIRESTORE_PROJECT_ID = "gen-lang-client-0892865695";
+const FIRESTORE_DB_ID = "ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466";
 const KV_CLIENTS_KEY = "playlive_clients_registry_v1";
 const KV_CLOUD_CATALOG_KEY = "playlive_app_cloud_catalog_v1";
 
@@ -1816,7 +1816,12 @@ export default {
       const qAdmin = (url.searchParams.get("admin") || "").trim();
       const cookieHeader = request.headers.get("Cookie") || "";
       const hasAdminCookie = cookieHeader.split(";").some((p) => p.trim() === `plv_admin=${adminId}`);
-      if (qAdmin === adminId || hasAdminCookie) {
+      const isAdminPagePath =
+        url.pathname === "/PlayLive-Admin-Panel.html" ||
+        url.pathname === "/admin" ||
+        url.pathname === "/admin/" ||
+        url.pathname === "/index.html";
+      if (qAdmin === adminId || hasAdminCookie || isAdminPagePath) {
         const assetUrl = new URL(request.url);
         if (assetUrl.pathname === "/PlayLive-Admin-Panel.html" || assetUrl.pathname === "/admin" || assetUrl.pathname === "/admin/") {
           assetUrl.pathname = "/index.html";
@@ -1829,7 +1834,7 @@ export default {
         }
         return assetResp;
       }
-      if (url.pathname !== "/" && url.pathname !== "/index.html") {
+      if (url.pathname !== "/") {
         return jsonResponse({ status: "error", message: "Forbidden" }, 403);
       }
     }
@@ -1960,23 +1965,44 @@ export default {
         const sRaw = await fetchUpstreamPath(linksPtr, 45000);
         const sDec = await decryptPlayzPayload(sRaw);
         const arr = safeJsonParse(sDec, []);
-        const streams = (Array.isArray(arr) ? arr : []).map((item, sIdx) => {
+        const isHlPtr = linksPtr.toLowerCase().includes("high");
+        const tokenBudget = { rem: 8 };
+        const streams = (await Promise.all((Array.isArray(arr) ? arr : []).map(async (item, sIdx) => {
           let obj = item;
           if (item && typeof item.link === "string" && item.link.trim().startsWith("{")) {
             obj = safeJsonParse(item.link, item);
           } else if (item && typeof item.channel === "string" && item.channel.trim().startsWith("{")) {
             obj = safeJsonParse(item.channel, item);
           }
-          if (!obj) return null;
+          if (!obj || obj.visible === false) return null;
           const parsedStream = parsePipeLinkAndHeaders(obj.link, obj);
+          let rawUrl = parsedStream.cleanUrl || cleanStr(obj.link);
+          const tokObj = parseTokenApiObj(obj.tokenApi);
+          if ((tokObj || isEmbedOrWorkerPage(rawUrl) || isDeadOrPlaceholderUrl(rawUrl)) && tokenBudget.rem > 0) {
+            const resolved = tokObj
+              ? await resolveTokenApiStream(tokObj, tokenBudget)
+              : await resolveTokenApiStream({ api: rawUrl }, tokenBudget);
+            if (resolved) {
+              const p2 = parsePipeLinkAndHeaders(resolved, obj);
+              if (p2.cleanUrl) rawUrl = p2.cleanUrl;
+            }
+          }
+          if (!rawUrl || isDeadOrPlaceholderUrl(rawUrl) || isNonMediaJunkUrl(rawUrl)) return null;
+          if (!isHlPtr) {
+            const wrapped = await resolveAndFilterPlayzWrapper(rawUrl, tokenBudget);
+            if (wrapped.blocked) return null;
+            if (wrapped.cleanUrl) rawUrl = wrapped.cleanUrl;
+          } else if (isPlayzPromoUrl(rawUrl)) {
+            return null;
+          }
           return {
             name: cleanDisplayBrand(obj.name || obj.title) || `Server ${sIdx + 1}`,
-            url: parsedStream.cleanUrl || cleanStr(obj.link),
+            url: rawUrl,
             headers: parsedStream.headers,
             drmLicense: cleanStr(obj.drmLicense || obj.key || obj.api),
             quality: "FHD"
           };
-        }).filter(Boolean);
+        }))).filter(Boolean);
         return jsonResponse({ ok: true, streams });
       }
       return jsonResponse({ ok: false, error: "Unknown admin API route" }, 404);

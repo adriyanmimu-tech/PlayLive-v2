@@ -17,8 +17,10 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.LiveMatch
 import com.example.data.model.MatchStatus
 import com.example.data.model.SportsChannel
+import com.example.ui.auth.GoogleCloudSyncBanner
 import com.example.ui.components.MatchCard
 import com.example.ui.theme.*
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun FavouritesScreen(
@@ -29,7 +31,12 @@ fun FavouritesScreen(
     onMatchFavoriteToggle: (String) -> Unit,
     onChannelFavoriteToggle: (String) -> Unit,
     onStreamSelectClick: (LiveMatch) -> Unit,
-    searchQuery: String = ""
+    searchQuery: String = "",
+    currentUser: FirebaseUser? = null,
+    isAuthLoading: Boolean = false,
+    authErrorMessage: String? = null,
+    onGoogleSignInClick: () -> Unit = {},
+    onGoogleSignOutClick: () -> Unit = {}
 ) {
     val filteredMatches = remember(favoriteMatches, searchQuery) {
         if (searchQuery.isBlank()) favoriteMatches
@@ -66,6 +73,14 @@ fun FavouritesScreen(
             .background(androidx.compose.ui.graphics.Color.Transparent)
             .padding(horizontal = 10.dp)
     ) {
+        GoogleCloudSyncBanner(
+            currentUser = currentUser,
+            isAuthLoading = isAuthLoading,
+            authErrorMessage = authErrorMessage,
+            onSignInClick = onGoogleSignInClick,
+            onSignOutClick = onGoogleSignOutClick
+        )
+
         if (isEmpty) {
             Box(
                 modifier = Modifier
@@ -103,7 +118,7 @@ fun FavouritesScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 if (liveFavMatches.isNotEmpty()) {

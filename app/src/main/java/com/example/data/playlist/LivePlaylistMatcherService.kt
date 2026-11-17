@@ -1068,7 +1068,7 @@ class LivePlaylistMatcherService(
                         .find(bodyStr)?.groupValues?.getOrNull(1)
                         ?.replace("\\/", "/")
                         ?.replace("\\u0026", "&")
-                    if (!ytM3u8.isNullOrBlank()) {
+                    if (!ytM3u8.isNullOrBlank() && !isPlayzPromoUrl(ytM3u8) && !isNonMediaJunkUrl(ytM3u8)) {
                         return ytM3u8
                     }
                 }
@@ -1083,30 +1083,40 @@ class LivePlaylistMatcherService(
                         .ifBlank { json.optString("stream", "") }
                         .trim()
                     if (rawPlayback.isBlank()) return null
-                    return if (tokenType.equals("sp", ignoreCase = true)) {
+                    val decoded = if (tokenType.equals("sp", ignoreCase = true)) {
                         decodeSpShiftedToken(rawPlayback)
                     } else {
                         decodeWorkerPlaybackUrl(rawPlayback)
+                    }
+                    return decoded.takeUnless {
+                        isDeadOrPlaceholderStreamUrl(it) || isPlayzPromoUrl(it) || isNonMediaJunkUrl(it)
                     }
                 }
 
                 // 3. Handle `"type": "html"` Clappr array `.join("")` (`Lha/b->i` in sd5yox.apk)
                 val clapprJoinedUrl = extractHtmlClapprJoinUrl(bodyStr)
-                if (!clapprJoinedUrl.isNullOrBlank()) {
+                if (!clapprJoinedUrl.isNullOrBlank() &&
+                    !isPlayzPromoUrl(clapprJoinedUrl) &&
+                    !isNonMediaJunkUrl(clapprJoinedUrl)
+                ) {
                     return clapprJoinedUrl
                 }
 
-                // 4. Handle `"type": "embed"` HTML players (`Lha/b->j` in sd5yox.apk: `var m3u8Url = "..."`)
+                // 4. Handle `"type": "embed"` HTML players (`Lha/b->j`: prioritize real .m3u8/.mpd/.mp4 URLs before var names, skip core-js / promo clips)
                 val unescapedBody = bodyStr.replace("\\/", "/")
-                val extractedStream = Regex("""(?:m3u8Url|videoUrl|streamUrl|hlsUrl|file|source|src)\s*[:=]\s*["'](https?://[^"'\s<>]+)["']""", RegexOption.IGNORE_CASE)
-                    .find(unescapedBody)?.groupValues?.getOrNull(1)
-                    ?: Regex("""(https?://[^\s"'<>]+\.(?:m3u8|mp4|mpd)[^\s"'<>]*)""", RegexOption.IGNORE_CASE)
-                        .find(unescapedBody)?.groupValues?.getOrNull(1)
-                if (!extractedStream.isNullOrBlank()) {
-                    extractedStream.trim()
-                } else {
-                    null
+                val directMediaMatch = Regex("""(https?://[^\s"'<>\\]+\.(?:m3u8|mpd|mp4)[^\s"'<>\\]*)""", RegexOption.IGNORE_CASE)
+                    .findAll(unescapedBody)
+                    .map { it.groupValues[1].trim() }
+                    .firstOrNull { !isPlayzPromoUrl(it) && !isNonMediaJunkUrl(it) && !isDeadOrPlaceholderStreamUrl(it) }
+                if (!directMediaMatch.isNullOrBlank()) {
+                    return directMediaMatch
                 }
+
+                val varExtracted = Regex("""(?:m3u8Url|videoUrl|streamUrl|hlsUrl)\s*[:=]\s*["'](https?://[^"'\s<>]+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(unescapedBody)
+                    .map { it.groupValues[1].trim() }
+                    .firstOrNull { !isPlayzPromoUrl(it) && !isNonMediaJunkUrl(it) && !isDeadOrPlaceholderStreamUrl(it) }
+                varExtracted
             }
         } catch (_: Exception) {
             null
@@ -1128,10 +1138,118 @@ class LivePlaylistMatcherService(
         return if (pipePart.isNotBlank()) "$decodedUrl|$pipePart" else decodedUrl
     }
 
+    private fun isNonMediaJunkUrl(url: String): Boolean {
+        val clean = url.substringBefore("|").trim().lowercase(Locale.US)
+        if (clean.isBlank()) return true
+        if (clean.contains("github.com/zloirock/core-js") ||
+            clean.contains("core-js") ||
+            clean.contains("cdnjs.") ||
+            clean.contains("jsdelivr.") ||
+            clean.contains("unpkg.com") ||
+            clean.contains("fonts.googleapis") ||
+            clean.contains("w3.org") ||
+            clean.contains("schema.org")
+        ) {
+            return true
+        }
+        val pathOnly = clean.substringBefore("?").substringBefore("#")
+        return pathOnly.endsWith(".js") ||
+            pathOnly.endsWith(".mjs") ||
+            pathOnly.endsWith(".css") ||
+            pathOnly.endsWith(".png") ||
+            pathOnly.endsWith(".jpg") ||
+            pathOnly.endsWith(".jpeg") ||
+            pathOnly.endsWith(".gif") ||
+            pathOnly.endsWith(".webp") ||
+            pathOnly.endsWith(".svg") ||
+            pathOnly.endsWith(".ico") ||
+            pathOnly.endsWith(".woff") ||
+            pathOnly.endsWith(".woff2") ||
+            pathOnly.endsWith(".ttf") ||
+            pathOnly.endsWith(".html") ||
+            pathOnly.endsWith(".htm") ||
+            pathOnly.endsWith(".json")
+    }
+
+    private fun isPlayzPromoUrl(url: String): Boolean {
+        val clean = url.substringBefore("|").trim().lowercase(Locale.US)
+        if (clean.isBlank()) return false
+        return clean.contains("playztv.pages.dev/sss/") ||
+            clean.contains("/sss/index.m3u8") ||
+            clean.contains("playztv.pages.dev/intro") ||
+            clean.contains("playztv.pages.dev/promo") ||
+            clean.contains("playztv.pages.dev/ad")
+    }
+
+    private fun isShortIntroManifest(m3u8Body: String): Boolean {
+        if (!m3u8Body.contains("#EXT-X-ENDLIST", ignoreCase = true)) return false
+        val totalSec = Regex("""#EXTINF:([0-9.]+)""", RegexOption.IGNORE_CASE)
+            .findAll(m3u8Body)
+            .sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
+        return totalSec > 0.0 && totalSec < 45.0
+    }
+
+    private fun scrubDisplayBrand(name: String): String {
+        return name
+            .replace(Regex("""playz\s*tv\s*apps?""", RegexOption.IGNORE_CASE), "Live TV")
+            .replace(Regex("""playz\s*tv""", RegexOption.IGNORE_CASE), "Live TV")
+            .replace(Regex("""playztv""", RegexOption.IGNORE_CASE), "Live TV")
+            .replace(Regex("""\bplayz\b""", RegexOption.IGNORE_CASE), "Live")
+            .replace(Regex("""https?://t\.me/\S+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""@playz\S*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+    }
+
+    private fun unwrapPlayzWrapperIfNeeded(rawLink: String, isHighlight: Boolean): String? {
+        if (isHighlight) return rawLink
+        val clean = rawLink.substringBefore("|").trim()
+        val pipe = if (rawLink.contains("|")) "|" + rawLink.substringAfter("|").trim() else ""
+        val lower = clean.lowercase(Locale.US)
+        val suspicious = lower.contains("playztv") || (lower.contains(".pages.dev") && lower.contains(".m3u8"))
+        if (!suspicious) return rawLink
+        return runCatching {
+            val req = Request.Builder()
+                .url(clean)
+                .get()
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36")
+                .build()
+            tokenResolveClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching rawLink
+                val body = resp.body?.string().orEmpty()
+                if (!body.contains("#EXTM3U", ignoreCase = true)) return@runCatching rawLink
+                if (isShortIntroManifest(body)) {
+                    return@runCatching null
+                }
+                val basePrefix = clean.substringBeforeLast("/")
+                val firstVariant = body.lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { line ->
+                        line.isNotBlank() && !line.startsWith("#") &&
+                            (line.contains(".m3u8", true) || line.contains(".mpd", true))
+                    }
+                if (!firstVariant.isNullOrBlank()) {
+                    val abs = if (firstVariant.startsWith("http://", true) || firstVariant.startsWith("https://", true)) {
+                        firstVariant
+                    } else if (firstVariant.startsWith("/")) {
+                        val origin = Regex("""^(https?://[^/]+)""", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.getOrNull(1).orEmpty()
+                        origin + firstVariant
+                    } else {
+                        "$basePrefix/$firstVariant"
+                    }
+                    if (isPlayzPromoUrl(abs) || isNonMediaJunkUrl(abs)) return@runCatching null
+                    return@runCatching abs + pipe
+                }
+                rawLink
+            }
+        }.getOrDefault(rawLink)
+    }
+
     private fun isDeadOrPlaceholderStreamUrl(url: String): Boolean {
         val clean = url.substringBefore("|").trim().lowercase(Locale.US)
         if (clean.isBlank()) return true
         if (!clean.startsWith("http://") && !clean.startsWith("https://")) return true
+        if (isPlayzPromoUrl(clean) || isNonMediaJunkUrl(clean)) return true
         return clean == "http://no.link" ||
             clean == "https://no.link" ||
             clean.startsWith("http://no.link/") ||
@@ -1177,7 +1295,9 @@ class LivePlaylistMatcherService(
                     else -> rawItem
                 }
                 if (!itemObj.optBoolean("visible", true)) continue
-                val name = itemObj.optString("name", "Server ${i + 1}").trim().ifBlank { "Server ${i + 1}" }
+                val name = scrubDisplayBrand(
+                    itemObj.optString("name", "Server ${i + 1}").trim().ifBlank { "Server ${i + 1}" }
+                ).ifBlank { "Server ${i + 1}" }
                 val rawLinkField = decodeWorkerPlaybackUrl(itemObj.optString("link", "").trim())
 
                 val tokenApiRaw = itemObj.opt("tokenApi")
@@ -1205,7 +1325,7 @@ class LivePlaylistMatcherService(
                     else -> ""
                 }
 
-                val rawLink = when {
+                val candidateRawLink = when {
                     (tokenType.isNotBlank() || rawLinkField.isBlank() || isDeadOrPlaceholderStreamUrl(rawLinkField)) &&
                         tokenApiEndpoint.startsWith("http", ignoreCase = true) -> {
                         resolvePlayzWorkerTokenUrl(tokenApiEndpoint, tokenLinkKey, tokenType)
@@ -1221,6 +1341,7 @@ class LivePlaylistMatcherService(
                     else -> rawLinkField
                 }.trim()
 
+                val rawLink = unwrapPlayzWrapperIfNeeded(candidateRawLink, idPrefix == "hl") ?: continue
                 val baseLink = rawLink.substringBefore("|").trim().removeSuffix("?")
                 if (isDeadOrPlaceholderStreamUrl(baseLink)) {
                     continue
@@ -1383,7 +1504,12 @@ class LivePlaylistMatcherService(
                         val parts = eventName.split(Regex("\\s+vs\\s+", RegexOption.IGNORE_CASE), limit = 2)
                         teamA = parts.getOrNull(0)?.trim().orEmpty()
                         teamB = parts.getOrNull(1)?.trim().orEmpty()
+                    } else if (eventName.isNotBlank() && !eventName.equals(categoryRaw, ignoreCase = true)) {
+                        teamA = eventName
+                        teamB = categoryRaw.ifBlank { "LIVE" }.uppercase(Locale.US)
                     }
+                } else if (teamB.isBlank()) {
+                    teamB = categoryRaw.ifBlank { "LIVE" }.uppercase(Locale.US)
                 }
                 if (teamA.isBlank() && teamB.isBlank()) continue
 

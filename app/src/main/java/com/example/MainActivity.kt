@@ -46,6 +46,8 @@ import com.example.data.repository.SportsStreamRepository
 import com.example.player.ExoPlayerManager
 import com.example.security.SecurityVault
 import com.example.ui.auth.authStateFlow
+import com.example.ui.auth.signInWithGoogleInteractive
+import com.example.ui.auth.trySilentGoogleSignIn
 import com.example.ui.components.*
 import com.example.ui.screens.*
 import com.example.ui.theme.CyanAccent
@@ -55,6 +57,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 enum class AppScreen {
     SPLASH,
@@ -184,9 +188,12 @@ fun FootballLiveTvApp(
         }
     }
     val currentUser by authFlow.collectAsState(initial = initialUser)
+    var isAuthLoading by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         runCatching { repository.startPublicCatalogSync() }
+        trySilentGoogleSignIn(context)
     }
 
     LaunchedEffect(currentUser?.uid) {
@@ -194,6 +201,7 @@ fun FootballLiveTvApp(
         if (uid != null) {
             runCatching { repository.startCloudSyncForUser(uid) }
         } else {
+            runCatching { repository.stopCloudSync() }
             runCatching { repository.startPublicCatalogSync() }
         }
     }
@@ -1005,6 +1013,37 @@ fun FootballLiveTvApp(
                                 favoriteMatches = matches.filter { it.isFavorite },
                                 favoriteChannels = channels.filter { it.isFavorite },
                                 searchQuery = searchQuery,
+                                currentUser = currentUser,
+                                isAuthLoading = isAuthLoading,
+                                authErrorMessage = authErrorMessage,
+                                onGoogleSignInClick = {
+                                    coroutineScope.launch {
+                                        isAuthLoading = true
+                                        authErrorMessage = null
+                                        val res = signInWithGoogleInteractive(context)
+                                        isAuthLoading = false
+                                        res.fold(
+                                            onSuccess = {
+                                                snackbarHostState.showSnackbar("Signed in as ${it.email ?: it.displayName ?: "Google User"}")
+                                            },
+                                            onFailure = { err ->
+                                                authErrorMessage = err.localizedMessage
+                                            }
+                                        )
+                                    }
+                                },
+                                onGoogleSignOutClick = {
+                                    coroutineScope.launch {
+                                        isAuthLoading = true
+                                        authErrorMessage = null
+                                        withContext(NonCancellable) {
+                                            runCatching { repository.stopCloudSync() }
+                                            runCatching { Firebase.auth.signOut() }
+                                        }
+                                        isAuthLoading = false
+                                        snackbarHostState.showSnackbar("Signed out of Google Cloud Sync")
+                                    }
+                                },
                                 onMatchClick = { match ->
                                     openMatchModal(match)
                                 },

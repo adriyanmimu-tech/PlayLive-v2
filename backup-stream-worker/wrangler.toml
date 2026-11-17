@@ -1,0 +1,22 @@
+name = "playlive-backup-engine"
+main = "worker.js"
+compatibility_date = "2025-10-01"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Optional: Create a free KV namespace in Cloudflare Dashboard -> Workers & Pages -> KV
+# named BACKUP_KV, then replace the id below and uncomment to enable persistent caching & custom sources.
+# [[kv_namespaces]]
+# binding = "BACKUP_KV"
+# id = "YOUR_BACKUP_KV_NAMESPACE_ID"
+
+[vars]
+ADMIN_SECRET = "5970208104"
+FIREBASE_PROJECT_ID = "gen-lang-client-0892865695"
+FIREBASE_DB_ID = "ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466"
+# Optional: set API_TOKEN if you want to lock /api/backup/feed.json & playlist.m3u with ?token=...
+# API_TOKEN = ""
+# Optional Cloudflare Secrets (via `wrangler secret put`) to enable auto-writing backup catalog to Firestore:
+#   FIREBASE_CLIENT_EMAIL = "firebase-adminsdk-...@gen-lang-client-0892865695.iam.gserviceaccount.com"
+#   FIREBASE_PRIVATE_KEY  = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"

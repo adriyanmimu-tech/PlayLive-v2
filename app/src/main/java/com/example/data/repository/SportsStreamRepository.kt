@@ -158,36 +158,106 @@ class SportsStreamRepository(
     /**
      * Starts real-time Firestore snapshot listener for public Admin catalog items (`cloud_items`)
      * immediately on app launch — WITHOUT requiring the user to sign in.
-     * Also triggers a direct Firestore REST API fallback so devices without Play Services still sync.
+     * Uses Firebase Firestore as primary source and falls back to REST / Cloudflare KV if needed.
      */
     fun startPublicCatalogSync() {
         if (cloudCatalogJob?.isActive == true) return
         val syncRepo = cloudSyncRepository
         cloudCatalogJob = repoScope.launch {
-            // Immediate Cloudflare Worker KV + REST fallback sync on startup
-            runCatching { fetchPublicCloudCatalogRestFallback() }
-            // Keep polling Cloudflare Worker KV periodically in parallel so Admin Panel edits apply live
+            var firestoreLiveActive = false
+            var hasAppliedFirestoreSnapshot = false
+
+            // Immediate Firestore REST primary warm load (with Cloudflare KV fallback if empty/offline)
+            launch {
+                runCatching { fetchPublicCloudCatalogRestFallback() }
+            }
+
+            // Fallback polling ONLY when real-time Firestore listener is unavailable (keeps Spark Free reads minimal)
             launch {
                 while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
-                    val waitSec = _config.value.autoRefreshIntervalSec.coerceIn(15, 60)
+                    val waitSec = _config.value.autoRefreshIntervalSec.coerceIn(30, 120)
                     kotlinx.coroutines.delay(waitSec * 1000L)
-                    runCatching { fetchPublicCloudCatalogRestFallback() }
+                    if (!firestoreLiveActive) {
+                        runCatching { fetchPublicCloudCatalogRestFallback() }
+                    }
                 }
             }
+
             if (syncRepo != null) {
                 try {
                     syncRepo.observePublicCatalogItems().collect { items ->
-                        applyCloudCatalogItems(items)
+                        if (items.isNotEmpty() || hasAppliedFirestoreSnapshot) {
+                            firestoreLiveActive = true
+                            hasAppliedFirestoreSnapshot = true
+                            applyCloudCatalogItems(items, authoritativeReset = true)
+                        }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (e.cause !is com.google.firebase.firestore.FirebaseFirestoreException) throw e
+                    firestoreLiveActive = false
                 } catch (_: Exception) {
-                    // Worker KV polling loop above keeps cloud sync running continuously
+                    firestoreLiveActive = false
                 }
             }
         }
     }
 
     private suspend fun fetchPublicCloudCatalogRestFallback() = withContext(Dispatchers.IO) {
-        // 1. Primary: Cloudflare Worker KV App Cloud Sync (Zero Auth / Zero PERMISSION_DENIED)
+        // 1. Primary: Provisioned Firebase Firestore REST (`gen-lang-client-0892865695`)
+        val runQueryUrls = listOf(
+            "https://firestore.googleapis.com/v1/projects/gen-lang-client-0892865695/databases/ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466/documents:runQuery"
+        )
+        val queryJson = """{"structuredQuery":{"from":[{"collectionId":"cloud_items"}],"where":{"fieldFilter":{"field":{"fieldPath":"visibility"},"op":"EQUAL","value":{"stringValue":"public"}}},"limit":200}}"""
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val parsedItems = mutableListOf<CloudCatalogItem>()
+        for (url in runQueryUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("Cache-Control", "no-cache")
+                    .post(queryJson.toRequestBody(mediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val bodyStr = resp.body?.string().orEmpty().trim()
+                    if (bodyStr.isBlank()) return@use
+                    val rows = if (bodyStr.startsWith("[")) JSONArray(bodyStr) else JSONArray()
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val doc = row.optJSONObject("document") ?: continue
+                        val docName = doc.optString("name", "")
+                        val docId = docName.substringAfterLast("/")
+                        val fields = doc.optJSONObject("fields") ?: continue
+                        val visibility = fields.optJSONObject("visibility")?.optString("stringValue", "public") ?: "public"
+                        if (visibility != "public") continue
+                        val itemType = fields.optJSONObject("itemType")?.optString("stringValue", "").orEmpty()
+                        val title = fields.optJSONObject("title")?.optString("stringValue", "").orEmpty()
+                        val payloadJson = fields.optJSONObject("payloadJson")?.optString("stringValue", "").orEmpty()
+                        val ownerId = fields.optJSONObject("ownerId")?.optString("stringValue", "").orEmpty()
+                        if (itemType.isNotBlank() && payloadJson.isNotBlank()) {
+                            parsedItems.add(
+                                CloudCatalogItem(
+                                    id = docId,
+                                    ownerId = ownerId,
+                                    itemType = itemType,
+                                    visibility = visibility,
+                                    title = title,
+                                    payloadJson = payloadJson
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (parsedItems.isNotEmpty()) break
+        }
+        if (parsedItems.isNotEmpty()) {
+            applyCloudCatalogItems(parsedItems, authoritativeReset = true)
+            return@withContext
+        }
+
+        // 2. Secondary Fallback: Cloudflare Worker KV App Cloud Sync (if Firestore catalog is empty/unreachable)
         val workerSyncUrl = "${com.example.security.SecurityVault.cloudflareWorkerSyncUrl().trimEnd('/')}/api/v1/app-cloud-sync"
         var workerSyncedOk = false
         val workerItems = mutableListOf<CloudCatalogItem>()
@@ -231,59 +301,6 @@ class SportsStreamRepository(
         }
         if (workerSyncedOk) {
             applyCloudCatalogItems(workerItems, authoritativeReset = true)
-            return@withContext
-        }
-
-        // 2. Legacy Firestore REST fallback
-        val runQueryUrls = listOf(
-            "https://firestore.googleapis.com/v1/projects/gen-lang-client-0906457422/databases/ai-studio-android-newapk-58097b75-65e0-474e-b30f-f9b6469d8bb7/documents:runQuery",
-            "https://firestore.googleapis.com/v1/projects/gen-lang-client-0468674435/databases/ai-studio-android-masfitan-9b5a2426-5188-4e5b-aaf1-7c99ba49b62b/documents:runQuery"
-        )
-        val queryJson = """{"structuredQuery":{"from":[{"collectionId":"cloud_items"}],"where":{"fieldFilter":{"field":{"fieldPath":"visibility"},"op":"EQUAL","value":{"stringValue":"public"}}},"limit":200}}"""
-        val mediaType = "application/json; charset=utf-8".toMediaType()
-        val parsedItems = mutableListOf<CloudCatalogItem>()
-        for (url in runQueryUrls) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .post(queryJson.toRequestBody(mediaType))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val bodyStr = resp.body?.string().orEmpty().trim()
-                    if (bodyStr.isBlank()) return@use
-                    val rows = if (bodyStr.startsWith("[")) JSONArray(bodyStr) else JSONArray()
-                    for (i in 0 until rows.length()) {
-                        val row = rows.optJSONObject(i) ?: continue
-                        val doc = row.optJSONObject("document") ?: continue
-                        val docName = doc.optString("name", "")
-                        val docId = docName.substringAfterLast("/")
-                        val fields = doc.optJSONObject("fields") ?: continue
-                        val visibility = fields.optJSONObject("visibility")?.optString("stringValue", "public") ?: "public"
-                        if (visibility != "public") continue
-                        val itemType = fields.optJSONObject("itemType")?.optString("stringValue", "").orEmpty()
-                        val title = fields.optJSONObject("title")?.optString("stringValue", "").orEmpty()
-                        val payloadJson = fields.optJSONObject("payloadJson")?.optString("stringValue", "").orEmpty()
-                        val ownerId = fields.optJSONObject("ownerId")?.optString("stringValue", "").orEmpty()
-                        if (itemType.isNotBlank() && payloadJson.isNotBlank()) {
-                            parsedItems.add(
-                                CloudCatalogItem(
-                                    id = docId,
-                                    ownerId = ownerId,
-                                    itemType = itemType,
-                                    visibility = visibility,
-                                    title = title,
-                                    payloadJson = payloadJson
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (parsedItems.isNotEmpty()) {
-            applyCloudCatalogItems(parsedItems, authoritativeReset = false)
         }
     }
 
@@ -322,6 +339,8 @@ class SportsStreamRepository(
                         rebuildCombinedMatches()
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (e.cause !is com.google.firebase.firestore.FirebaseFirestoreException) throw e
             } catch (_: Exception) {
                 // Handled by FirestoreErrorHandler
             }
@@ -403,6 +422,9 @@ class SportsStreamRepository(
                                     clientLicenseMessage = msg
                                 )
                             }
+                            continue
+                        }
+                        if (obj.optBoolean("isBackupEngineStatus", false) || obj.optBoolean("isBackupFeedBundle", false)) {
                             continue
                         }
                         val leaguesArr = obj.optJSONArray("enabledFootballLeagues")

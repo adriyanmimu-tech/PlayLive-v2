@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PLAYLIVE v2.2.0 — Admin Panel & Live Control</title>
+  <title>PLAYLIVE v2.2.1 — Admin Panel & Live Control</title>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.2.0/crypto-js.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <style>
     :root {
       --bg: #000000;
@@ -821,7 +823,7 @@
     <header class="top-bar">
       <div class="top-title-wrap">
         <span class="top-title" id="screenTitle">PLAYLIVE</span>
-        <span class="admin-pill">v2.2.0 ADMIN</span>
+        <span class="admin-pill">v2.2.1 ADMIN</span>
       </div>
       <div class="top-actions">
         <button class="auth-btn" id="loginBtn" onclick="openKvConnectModal()" title="Connect Cloudflare Worker KV Cloud Sync">Connect KV</button>
@@ -864,6 +866,10 @@
     <div class="status-strip">
       <div><span class="status-dot" id="statusDot"></span><span id="statusBar">Connecting to Cloudflare Worker KV + Live Server...</span></div>
       <div id="countsSummary" style="color:var(--neon);font-weight:700;">Syncing...</div>
+    </div>
+    <div id="kvAuthAlertBanner" style="display:none;margin:8px 0 10px;padding:11px 14px;border-radius:14px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.55);align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <div style="font-size:12.5px;color:#fde68a;font-weight:700;">🔑 অ্যাডমিন প্যানেল কানেক্ট করা নেই — লাইভ ম্যাচ, চ্যানেল ও ক্লায়েন্ট লিস্ট দেখতে আপনার Admin ID দিন।</div>
+      <button type="button" class="btn-add" style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#000;padding:7px 14px;" onclick="openKvConnectModal()">🔑 Connect Admin KV</button>
     </div>
 
     <!-- SPORT CIRCLES FILTER ROW (Shown on Live Events & Highlights) -->
@@ -1160,6 +1166,10 @@
             <select id="hl_sport">
               <option value="FOOTBALL">Football</option>
               <option value="CRICKET">Cricket</option>
+              <option value="BOXING">Boxing / MMA</option>
+              <option value="TENNIS">Tennis</option>
+              <option value="BASKETBALL">Basketball</option>
+              <option value="RACING">Motorsport</option>
             </select>
           </div>
           <div class="form-group">
@@ -1286,13 +1296,13 @@
             </div>
           </div>
 
-          <!-- ONLINE IN-APP UPDATE SECTION (Synced to APK v2.2.0) -->
+          <!-- ONLINE IN-APP UPDATE SECTION (Synced to APK v2.2.1) -->
           <div class="form-group" style="grid-column: 1 / -1;margin-top:6px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
-            <label style="color:#00f59b;font-weight:700;">🚀 Online In-App Update System (Current Installed APK: v2.2.0)</label>
+            <label style="color:#00f59b;font-weight:700;">🚀 Online In-App Update System (Current Installed APK: v2.2.1)</label>
           </div>
           <div class="form-group">
-            <label>Latest App Version (Set to 2.3.0 to push Update Popup to v2.2.0 APK)</label>
-            <input id="s_latest_version" value="2.2.0" placeholder="2.2.0 (Set 2.3.0 to push update)" oninput="updateVersionIndicator()" />
+            <label>Latest App Version (Set to 2.3.0 to push Update Popup to v2.2.1 APK)</label>
+            <input id="s_latest_version" value="2.2.1" placeholder="2.2.1 (Set 2.3.0 to push update)" oninput="updateVersionIndicator()" />
           </div>
           <div class="form-group">
             <label>Update Mode (Optional vs Force Update)</label>
@@ -1319,9 +1329,28 @@
           </div>
         </div>
         <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;">
-          <button class="btn-add" onclick="window.saveSettings()">💾 Save & Broadcast to All PlayLive v2.2.0 Devices</button>
+          <button class="btn-add" onclick="window.saveSettings()">💾 Save & Broadcast to All PlayLive v2.2.1 Devices</button>
           <a href="https://github.com/adriyanmimu-tech/Play/releases/latest" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">⬇ Open GitHub v2.2.0 APK Releases</a>
           <button type="button" class="btn-secondary" onclick="openKvConnectModal()">🔑 Worker KV Connection Settings</button>
+        </div>
+
+        <!-- FIREBASE FIRESTORE PRIMARY CLOUD SYNC CARD -->
+        <div style="margin-top:18px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.12);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div>
+              <strong style="font-size:14px;color:#ffb800;">🔥 Firebase Firestore Cloud (Primary Catalog)</strong>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">Project: <code>gen-lang-client-0892865695</code> • DB: <code>ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466</code></div>
+            </div>
+            <span id="fbAuthStatusBadge" class="fhd-badge" style="border-color:rgba(255,184,0,0.5);color:#ffb800;">Firebase: Read-Only</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px;">
+            সব ম্যাচ, চ্যানেল ও অ্যাপ সেটিংস এখন মূলত <strong>Firebase Firestore</strong>-এ চলে। Google Admin (<code>alaminmezo36@gmail.com</code>) দিয়ে সাইন-ইন করলে সরাসরি Firestore-এ সেভ/ডিলিট হবে (আর Cloudflare KV-তে শুধু Client API ও Telegram Bot আলাদা থাকবে)।
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button type="button" id="fbSignInBtn" class="btn-secondary" style="border-color:#00e5ff;color:#00e5ff;" onclick="window.signInFirebaseAdmin()">🔑 Sign in with Google (Firebase)</button>
+            <button type="button" id="fbSignOutBtn" class="btn-secondary" style="display:none;border-color:#ff2e54;color:#ff6b81;" onclick="window.signOutFirebaseAdmin()">Sign Out Firebase</button>
+            <button type="button" class="btn-secondary" style="border-color:#00f59b;color:#00f59b;" onclick="window.pushKvCatalogToFirestore()">☁ Mirror KV Catalog to Firestore</button>
+          </div>
         </div>
       </div>
     </section>
@@ -1395,7 +1424,7 @@
   </div>
 
   <script>
-    const INSTALLED_APK_VERSION = "2.2.0";
+    const INSTALLED_APK_VERSION = "2.2.1";
     const DEFAULT_WORKER_BASE = "https://masfi-tanha.adriyanmimu.workers.dev";
     const DEFAULT_RELEASE_URL = "https://github.com/adriyanmimu-tech/Play/releases/latest";
 
@@ -1472,10 +1501,11 @@
     function getAdminSecret() {
       try {
         const q = new URLSearchParams(location.search);
-        const fromQ = (q.get("admin") || q.get("secret") || "").trim();
-        if (fromQ) {
-          localStorage.setItem("playlive_admin_secret_v1", fromQ);
-          return fromQ;
+        const hParams = new URLSearchParams((location.hash || "").replace(/^#/, ""));
+        const fromUrl = (q.get("admin") || q.get("secret") || hParams.get("admin") || hParams.get("secret") || "").trim();
+        if (fromUrl) {
+          localStorage.setItem("playlive_admin_secret_v1", fromUrl);
+          return fromUrl;
         }
         return (localStorage.getItem("playlive_admin_secret_v1") || "").trim();
       } catch (_) {
@@ -1675,6 +1705,15 @@
       return "FOOTBALL";
     }
 
+    function javaHashCodeUInt(str) {
+      let h = 0;
+      const s = String(str || "");
+      for (let i = 0; i < s.length; i++) {
+        h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+      }
+      return h >>> 0;
+    }
+
     function parseRawEventsArray(arr) {
       const nowMs = Date.now();
       const parsed = [];
@@ -1682,17 +1721,30 @@
         try {
           const ev = w && w.event ? JSON.parse(w.event) : w;
           if (!ev || ev.visible === false) return;
+          const catRaw = (ev.category || "Football").trim();
+          const evNameStr = (ev.eventName || catRaw).trim();
           let t1 = (ev.teamAName || "").trim();
           let t2 = (ev.teamBName || "").trim();
-          const evNameStr = (ev.eventName || "").trim();
-          if (!t1 && !t2 && /\s+vs\s+/i.test(evNameStr)) {
-            const p = evNameStr.split(/\s+vs\s+/i);
-            t1 = (p[0] || "").trim();
-            t2 = (p[1] || "").trim();
+          if (!t1 && !t2) {
+            if (/\s+vs\s+/i.test(evNameStr)) {
+              const p = evNameStr.split(/\s+vs\s+/i);
+              t1 = (p[0] || "").trim();
+              t2 = (p[1] || "").trim();
+            } else if (evNameStr && evNameStr.toLowerCase() !== catRaw.toLowerCase()) {
+              t1 = evNameStr;
+              t2 = (catRaw || "LIVE").toUpperCase();
+            }
+          } else if (!t2) {
+            t2 = (catRaw || "LIVE").toUpperCase();
           }
-          if (!t1 || !t2 || t1.includes("*")) return;
-          const sport = mapSport(ev.category || "", evNameStr, t1, t2);
-          const { epochMs, timeText, dateText } = parseUtcToDhaka(ev.date, ev.time);
+          if ((!t1 && !t2) || t1.includes("*")) return;
+          const dateStr = (ev.date || "").trim();
+          const timeStr = (ev.time || "00:00:00").trim() || "00:00:00";
+          const linksPtr = (ev.links || "").trim();
+          const apkHashKey = `${evNameStr}_${t1}_${t2}_${dateStr}_${timeStr}_${linksPtr}`.toLowerCase();
+          const apkId = `pz-${javaHashCodeUInt(apkHashKey)}`;
+          const sport = mapSport(catRaw, evNameStr, t1, t2);
+          const { epochMs, timeText, dateText } = parseUtcToDhaka(dateStr, timeStr);
           const defaultDurMin = sport === "CRICKET" ? 600 : 210;
           const durationMs = Math.max((ev.duration || defaultDurMin) * 60000, defaultDurMin * 60000);
           const endMs = epochMs + durationMs;
@@ -1701,10 +1753,11 @@
             : (epochMs > nowMs ? "UPCOMING" : "FINISHED");
           const logo = (ev.eventLogo || "").replace("http://", "https://");
           parsed.push({
-            id: `pz-ev-${idx}`,
+            id: apkId,
+            legacyIdxId: `pz-ev-${idx}`,
             sport,
-            categoryLabel: ev.category || sport,
-            tournament: `${(ev.category || sport).toUpperCase()} | ${evNameStr}`,
+            categoryLabel: catRaw || sport,
+            tournament: `${(catRaw || sport).toUpperCase()} | ${evNameStr}`,
             eventLogo: logo,
             team1Name: t1,
             team2Name: t2,
@@ -1715,7 +1768,7 @@
             dateText,
             matchTime: `${timeText} | ${dateText}`,
             epochMs,
-            linksPtr: ev.links || "",
+            linksPtr,
             linkNames: ev.link_names || [],
             streams: []
           });
@@ -1781,12 +1834,7 @@
       return list;
     }
 
-    // Sync Cloud KV Items + Client Licenses from Cloudflare Worker
-    window.syncAdminCloudItems = async () => {
-      const data = await adminFetch("/api/admin/cloud-items", { method: "GET" });
-      const items = Array.isArray(data.items) ? data.items : [];
-      const kvClients = Array.isArray(data.clients) ? data.clients : [];
-
+    async function applyCatalogItemsToAdminState(items) {
       const cMatches = [];
       const cHighlights = [];
       const cChannels = [];
@@ -1795,6 +1843,7 @@
       for (const item of items) {
         try {
           const payload = JSON.parse(item.payloadJson || "{}");
+          if (payload.isBackupEngineStatus || payload.isBackupFeedBundle) continue;
           if (payload.deleted) {
             if (payload.id) dIds.add(payload.id);
             continue;
@@ -1846,16 +1895,40 @@
       cloudMatches = cMatches;
       cloudHighlights = cHighlights;
       cloudChannels = cChannels;
-      cloudApiClients = kvClients;
+    }
+
+    // Sync Cloud Catalog (Firebase Firestore Primary!) + Client Licenses from Cloudflare Worker
+    window.syncAdminCloudItems = async () => {
+      let fbItems = [];
+      let fbLoaded = false;
+      try {
+        fbItems = await fetchPublicFirestoreCatalog();
+        fbLoaded = true;
+      } catch (_) {}
+
+      let kvItems = [];
+      let kvClients = [];
+      let kvOk = false;
+      try {
+        const data = await adminFetch("/api/admin/cloud-items", { method: "GET" });
+        kvItems = Array.isArray(data.items) ? data.items : [];
+        kvClients = Array.isArray(data.clients) ? data.clients : [];
+        kvOk = true;
+      } catch (_) {}
+
+      // Firebase Firestore Primary; if Firestore is still empty on first migration, seed view from KV
+      const mergedItems = fbItems.length > 0 ? fbItems : kvItems;
+      await applyCatalogItemsToAdminState(mergedItems);
+      if (kvOk) cloudApiClients = kvClients;
 
       applyLiveHeaderPreview();
       updateVersionIndicator();
       renderApiClientsList();
       renderActiveScreen();
-      return data;
+      return { fbLoaded, fbCount: fbItems.length, kvOk, clientsCount: kvClients.length };
     };
 
-    // Sync Live Feed (via Cloudflare Edge Worker first -> instant, zero CORS issues!)
+    // Sync Live Feed (via Cloudflare Edge Worker first -> Firebase Firestore fallback)
     window.syncPlayzLiveFeed = async () => {
       try {
         if (kvAuthorized || getAdminSecret() || isHostedSameOrigin()) {
@@ -1871,26 +1944,19 @@
         }
       } catch (_) {}
 
-      // Offline / Unauth public read-only fallback
+      // Fallback: Read public Firestore catalog first, then Worker public feed
+      try {
+        const fbItems = await fetchPublicFirestoreCatalog();
+        if (fbItems.length && !cloudMatches.length && !cloudChannels.length) {
+          await applyCatalogItemsToAdminState(fbItems);
+        }
+      } catch (_) {}
       try {
         const res = await fetch(`${getWorkerBase()}/api/v1/app-cloud-sync`, { cache: "no-store" });
-        if (res.ok) {
+        if (res.ok && !cloudMatches.length && !cloudChannels.length) {
           const d = await res.json();
           if (d && Array.isArray(d.items)) {
-            const cM = [];
-            const cH = [];
-            const cC = [];
-            const dS = new Set();
-            for (const it of d.items) {
-              const p = JSON.parse(it.payloadJson || "{}");
-              if (p.deleted) { if (p.id) dS.add(p.id); continue; }
-              if (it.itemType === "match") (p.isHighlightItem ? cH : cM).push({ docId: it.id, ...p });
-              else if (it.itemType === "channel") cC.push({ docId: it.id, ...p });
-            }
-            deletedIds = dS;
-            cloudMatches = cM;
-            cloudHighlights = cH;
-            cloudChannels = cC;
+            await applyCatalogItemsToAdminState(d.items);
           }
         }
       } catch (_) {}
@@ -1898,20 +1964,31 @@
       return false;
     };
 
+    let hasPromptedAuthThisSession = false;
     window.refreshEverything = async () => {
-      setStatus("Syncing Cloudflare KV & Live Server...", "warn");
-      let kvOk = false;
-      try {
-        await window.syncAdminCloudItems();
-        kvOk = true;
-      } catch (e) {
+      setStatus("Syncing Firebase Firestore & Cloudflare Client API...", "warn");
+      const alertBanner = document.getElementById("kvAuthAlertBanner");
+      const syncRes = await window.syncAdminCloudItems().catch(() => ({ fbLoaded: false, kvOk: false }));
+      if (!syncRes.kvOk) {
         updateKvAuthButton(getAdminSecret() ? "err" : "need_auth");
       }
       const feedOk = await window.syncPlayzLiveFeed();
-      if (kvOk) {
+      if (syncRes.fbLoaded && syncRes.kvOk) {
+        if (alertBanner) alertBanner.style.display = "none";
+        setStatus(`✓ Firebase Primary (${syncRes.fbCount} items) + Cloudflare Clients Synced • Feed ${feedOk ? "Active" : "Standby"} (APK v${INSTALLED_APK_VERSION})`, "ok");
+      } else if (syncRes.fbLoaded) {
+        if (alertBanner) alertBanner.style.display = fbCurrentUser ? "none" : "flex";
+        setStatus(`✓ Firebase Firestore Synced (${syncRes.fbCount} items) • Cloudflare KV ${getAdminSecret() ? "Auth Err" : "Standby"}`, "ok");
+      } else if (syncRes.kvOk) {
+        if (alertBanner) alertBanner.style.display = "none";
         setStatus(`✓ Cloudflare KV Synced • Live Feed ${feedOk ? "Active" : "Standby"} (APK v${INSTALLED_APK_VERSION})`, "ok");
       } else {
-        setStatus("⚠ Read-only Preview — Click 'Connect KV' top-right to enable saving to APK", "warn");
+        if (alertBanner) alertBanner.style.display = "flex";
+        setStatus("⚠ Sign in with Google (Firebase) or Connect Cloudflare KV to manage catalog", "warn");
+        if (!hasPromptedAuthThisSession && !getAdminSecret() && !fbCurrentUser) {
+          hasPromptedAuthThisSession = true;
+          openKvConnectModal();
+        }
       }
     };
 
@@ -2293,7 +2370,7 @@
                 </div>
                 <div style="display:flex;gap:5px;flex-shrink:0;" onclick="event.stopPropagation()">
                   ${c.isCloud
-                    ? `<button class="btn-danger" onclick="window.removeChannel('${escJsArg(c.id)}')">Del</button>`
+                    ? `<button class="btn-edit" onclick="prefillChannelOverride('${escJsArg(c.id)}')">Edit</button><button class="btn-danger" onclick="window.removeChannel('${escJsArg(c.id)}')">Del</button>`
                     : `<button class="btn-edit" onclick="prefillChannelOverride('${escJsArg(c.id)}')">+Cloud</button>`}
                 </div>
               </div>
@@ -2381,7 +2458,11 @@
       const video = document.getElementById("modalVideoPlayer");
       const subEl = document.getElementById("modalSubTitle");
       box.classList.add("open");
-      subEl.innerHTML = `<span style="color:#38bdf8;">▶ Loading: <b>${escHtml(label)}</b>...</span>`;
+      if (location.protocol === "https:" && cleanUrl.startsWith("http://")) {
+        subEl.innerHTML = `<span style="color:#f59e0b;">⚠ Browser blocks http:// preview on HTTPS — <a href="${escHtml(cleanUrl)}" target="_blank" style="color:#38bdf8;">Open External</a> (APK-তে ঠিক চলবে)</span>`;
+      } else {
+        subEl.innerHTML = `<span style="color:#38bdf8;">▶ Loading: <b>${escHtml(label)}</b>...</span>`;
+      }
 
       if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
       if (window.Hls && Hls.isSupported() && cleanUrl.includes(".m3u8")) {
@@ -2392,6 +2473,11 @@
           const levels = (data && data.levels && data.levels.length) ? `${data.levels.length} Quality Levels` : "HLS Ready";
           subEl.innerHTML = `<span style="color:#00f59b;">● ONLINE • ${levels} — Playing: <b>${escHtml(label)}</b></span>`;
           video.play().catch(() => {});
+        });
+        hlsInstance.on(Hls.Events.ERROR, (_, data) => {
+          if (data && data.fatal) {
+            subEl.innerHTML = `<span style="color:#fb7185;">⚠ Browser Preview CORS/Geo Error (${escHtml(data.details || "failed")}) — Client API/APK-তে প্রক্সি হয়ে চলে</span>`;
+          }
         });
       } else {
         video.src = cleanUrl;
@@ -2523,16 +2609,32 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
 
-    window.prefillChannelOverride = (id) => {
+    window.prefillChannelOverride = async (id) => {
       const ch = getMergedChannels().find(c => c.id === id);
       if (!ch) return;
       document.getElementById("c_id").value = ch.id;
-      document.getElementById("c_name").value = ch.name;
+      document.getElementById("c_name").value = ch.name || "";
       document.getElementById("c_cat").value = ch.category || "Sports";
       document.getElementById("c_logo").value = ch.logoUrl || "";
       document.getElementById("c_url").value = "";
+      if (document.getElementById("c_referer")) document.getElementById("c_referer").value = "";
+      if (document.getElementById("c_ua")) document.getElementById("c_ua").value = "";
       document.getElementById("channelEditor").classList.add("open");
       window.scrollTo({ top: 0, behavior: "smooth" });
+
+      let streams = Array.isArray(ch.streams) ? ch.streams : [];
+      if (!streams.length && ch.linksPtr) {
+        try {
+          const data = await adminFetch(`/api/admin/match-streams?links=${encodeURIComponent(ch.linksPtr)}`, { method: "GET" });
+          if (Array.isArray(data.streams)) streams = data.streams;
+        } catch (_) {}
+      }
+      if (streams.length) {
+        const s0 = streams[0];
+        document.getElementById("c_url").value = await decryptPlv1Stream(s0.url || "");
+        if (document.getElementById("c_referer")) document.getElementById("c_referer").value = s0.referer || (s0.headers && s0.headers.Referer) || "";
+        if (document.getElementById("c_ua")) document.getElementById("c_ua").value = s0.userAgent || (s0.headers && s0.headers["User-Agent"]) || "";
+      }
     };
 
     window.openNewHighlightEditor = () => {
@@ -2582,19 +2684,231 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
 
-    // Cloud KV Write Wrappers
-    async function saveCloudCatalogDoc(id, itemType, title, payload) {
-      await adminFetch("/api/admin/cloud-item", {
+    // Firebase Project & Enterprise Firestore Database (Synced with APK google-services.json)
+    const FIREBASE_PROJECT_ID = "gen-lang-client-0892865695";
+    const FIREBASE_DB_ID = "ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466";
+    const FIREBASE_WEB_CONFIG = {
+      apiKey: "AIzaSyCt20GyTcquPumh8OT6sFxTbpkeZv4ovYQ",
+      authDomain: "gen-lang-client-0892865695.firebaseapp.com",
+      projectId: FIREBASE_PROJECT_ID,
+      storageBucket: "gen-lang-client-0892865695.firebasestorage.app"
+    };
+    const FIRESTORE_DOC_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DB_ID}/documents/cloud_items`;
+    const FIRESTORE_QUERY_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DB_ID}/documents:runQuery`;
+
+    let fbCurrentUser = null;
+    try {
+      if (window.firebase && !firebase.apps.length) {
+        firebase.initializeApp(FIREBASE_WEB_CONFIG);
+      }
+      if (window.firebase && firebase.auth) {
+        firebase.auth().onAuthStateChanged((user) => {
+          fbCurrentUser = user || null;
+          updateFirebaseUiState();
+        });
+      }
+    } catch (_) {}
+
+    function updateFirebaseUiState() {
+      const badge = document.getElementById("fbAuthStatusBadge");
+      const inBtn = document.getElementById("fbSignInBtn");
+      const outBtn = document.getElementById("fbSignOutBtn");
+      if (!badge) return;
+      if (fbCurrentUser) {
+        badge.textContent = `Firebase: ${fbCurrentUser.email || fbCurrentUser.uid.slice(0, 8)}`;
+        badge.style.borderColor = "rgba(0,245,155,0.6)";
+        badge.style.color = "#00f59b";
+        if (inBtn) inBtn.style.display = "none";
+        if (outBtn) outBtn.style.display = "inline-flex";
+      } else {
+        badge.textContent = "Firebase: Standby";
+        badge.style.borderColor = "rgba(255,184,0,0.5)";
+        badge.style.color = "#ffb800";
+        if (inBtn) inBtn.style.display = "inline-flex";
+        if (outBtn) outBtn.style.display = "none";
+      }
+    }
+
+    window.signInFirebaseAdmin = async () => {
+      if (!window.firebase || !firebase.auth) return showToast("Firebase Auth SDK not loaded.", true);
+      if (location.protocol === "file:") {
+        return showToast("Google Sign-In requires https:// (open from your workers.dev Admin URL).", true);
+      }
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        const res = await firebase.auth().signInWithPopup(provider);
+        fbCurrentUser = res.user;
+        updateFirebaseUiState();
+        showToast(`✓ Firebase signed in: ${res.user?.email || "Admin"}`);
+        window.refreshEverything();
+      } catch (e) {
+        const msg = e?.message || String(e);
+        if (msg.includes("unauthorized-domain")) {
+          showToast(`Add '${location.hostname}' in Firebase Console → Auth → Authorized domains.`, true);
+        } else {
+          showToast("Firebase Sign-In: " + msg, true);
+        }
+      }
+    };
+
+    window.signOutFirebaseAdmin = async () => {
+      try {
+        if (window.firebase && firebase.auth) await firebase.auth().signOut();
+        fbCurrentUser = null;
+        updateFirebaseUiState();
+        showToast("Signed out from Firebase.");
+      } catch (_) {}
+    };
+
+    async function fetchPublicFirestoreCatalog() {
+      const resp = await fetch(FIRESTORE_QUERY_URL, {
         method: "POST",
-        body: JSON.stringify({ id, itemType, title, payloadJson: JSON.stringify(payload) })
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "cloud_items" }],
+            where: { fieldFilter: { field: { fieldPath: "visibility" }, op: "EQUAL", value: { stringValue: "public" } } },
+            limit: 150
+          }
+        })
       });
+      if (!resp.ok) return [];
+      const rows = await resp.json().catch(() => []);
+      if (!Array.isArray(rows)) return [];
+      const items = [];
+      for (const r of rows) {
+        const doc = r?.document;
+        if (!doc?.fields) continue;
+        const f = doc.fields;
+        items.push({
+          id: String(doc.name || "").split("/").pop(),
+          ownerId: f.ownerId?.stringValue || "",
+          itemType: f.itemType?.stringValue || "",
+          visibility: f.visibility?.stringValue || "public",
+          title: f.title?.stringValue || "",
+          payloadJson: f.payloadJson?.stringValue || "{}"
+        });
+      }
+      return items;
+    }
+
+    async function mirrorDocToFirestore(id, itemType, title, payloadJson) {
+      if (!fbCurrentUser) return false;
+      const cleanId = String(id || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+      if (!cleanId) return false;
+      const token = await fbCurrentUser.getIdToken();
+      const nowIso = new Date().toISOString();
+      let existingCreatedAt = nowIso;
+      let existingOwnerId = fbCurrentUser.uid;
+      try {
+        const curResp = await fetch(`${FIRESTORE_DOC_BASE}/${cleanId}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (curResp.ok) {
+          const curDoc = await curResp.json();
+          if (curDoc?.fields?.createdAt?.timestampValue) existingCreatedAt = curDoc.fields.createdAt.timestampValue;
+          if (curDoc?.fields?.ownerId?.stringValue) existingOwnerId = curDoc.fields.ownerId.stringValue;
+        }
+      } catch (_) {}
+      const resp = await fetch(`${FIRESTORE_DOC_BASE}/${cleanId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          fields: {
+            ownerId: { stringValue: existingOwnerId },
+            itemType: { stringValue: itemType },
+            visibility: { stringValue: "public" },
+            title: { stringValue: (title || cleanId).slice(0, 300) },
+            payloadJson: { stringValue: String(payloadJson || "{}").slice(0, 200000) },
+            createdAt: { timestampValue: existingCreatedAt },
+            updatedAt: { timestampValue: nowIso }
+          }
+        })
+      });
+      return resp.ok;
+    }
+
+    async function deleteDocFromFirestore(id) {
+      if (!fbCurrentUser) return false;
+      const cleanId = String(id || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+      if (!cleanId) return false;
+      const token = await fbCurrentUser.getIdToken();
+      const resp = await fetch(`${FIRESTORE_DOC_BASE}/${cleanId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      return resp.ok;
+    }
+
+    window.pushKvCatalogToFirestore = async () => {
+      if (!fbCurrentUser) {
+        return showToast("Sign in with Google (Firebase) first before mirroring to Firestore!", true);
+      }
+      try {
+        const data = await adminFetch("/api/admin/cloud-items", { method: "GET" });
+        const items = Array.isArray(data.items) ? data.items : [];
+        let okCount = 0;
+        for (const it of items) {
+          const ok = await mirrorDocToFirestore(it.id, it.itemType, it.title, it.payloadJson);
+          if (ok) okCount++;
+        }
+        showToast(`✓ Mirrored ${okCount}/${items.length} items to Firebase Firestore!`);
+        await window.syncAdminCloudItems();
+      } catch (e) {
+        showToast("Firestore Mirror Error: " + (e?.message || e), true);
+      }
+    };
+
+    // Firebase Firestore Primary + Optional Cloudflare KV Backup Write Wrappers
+    async function saveCloudCatalogDoc(id, itemType, title, payload) {
+      const payloadJson = JSON.stringify(payload);
+      let fbSaved = false;
+      let kvSaved = false;
+
+      if (fbCurrentUser) {
+        fbSaved = await mirrorDocToFirestore(id, itemType, title, payloadJson).catch(() => false);
+      }
+      if (kvAuthorized || getAdminSecret() || isHostedSameOrigin()) {
+        try {
+          await adminFetch("/api/admin/cloud-item", {
+            method: "POST",
+            body: JSON.stringify({ id, itemType, title, payloadJson })
+          });
+          kvSaved = true;
+        } catch (_) {}
+      }
+
+      if (!fbSaved && !kvSaved) {
+        if (!fbCurrentUser) {
+          throw new Error("Sign in with Google (Firebase) in Settings or Connect Cloudflare KV to save changes.");
+        }
+        throw new Error("Permission denied saving to Firestore (verify admin email alaminmezo36@gmail.com / adriyanmimu@gmail.com).");
+      }
       await window.syncAdminCloudItems();
     }
     async function deleteCloudCatalogDoc(id) {
-      await adminFetch("/api/admin/cloud-item/delete", {
-        method: "POST",
-        body: JSON.stringify({ id })
-      });
+      let fbDeleted = false;
+      let kvDeleted = false;
+
+      if (fbCurrentUser) {
+        fbDeleted = await deleteDocFromFirestore(id).catch(() => false);
+      }
+      if (kvAuthorized || getAdminSecret() || isHostedSameOrigin()) {
+        try {
+          await adminFetch("/api/admin/cloud-item/delete", {
+            method: "POST",
+            body: JSON.stringify({ id })
+          });
+          kvDeleted = true;
+        } catch (_) {}
+      }
+
+      if (!fbDeleted && !kvDeleted) {
+        throw new Error("Sign in with Google (Firebase) or Connect Cloudflare KV to delete items.");
+      }
       await window.syncAdminCloudItems();
     }
 
@@ -2725,7 +3039,8 @@
       try {
         const id = (document.getElementById("hl_id").value.trim() || "hl-" + Date.now()).replace(/[^a-zA-Z0-9_-]/g, "_");
         const sport = document.getElementById("hl_sport").value;
-        const categoryLabel = sport === "CRICKET" ? "Cricket" : "Football";
+        const catMap = { CRICKET: "Cricket", FOOTBALL: "Football", BOXING: "Boxing", TENNIS: "Tennis", BASKETBALL: "Basketball", RACING: "Motorsport" };
+        const categoryLabel = catMap[sport] || "Sports";
         const tournament = document.getElementById("hl_tournament").value.trim() || "UEFA Champions League";
         const eventLogo = document.getElementById("hl_event_logo").value.trim();
         const team1Name = document.getElementById("hl_t1name").value.trim() || "Team 1";
