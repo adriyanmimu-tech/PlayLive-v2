@@ -113,7 +113,14 @@ data class AppConfig(
     val customM3uBlock: String = "",
     val activeClientLicenseKey: String = DEFAULT_CLIENT_API_KEY,
     val clientLicenseSuspended: Boolean = false,
-    val clientLicenseMessage: String = ""
+    val clientLicenseMessage: String = "",
+    val clientUpdateDownloadUrl: String = "",
+    val maintenanceMode: Boolean = false,
+    val maintenanceMessage: String = "",
+    val pipEnabled: Boolean = true,
+    val liveTargetOffsetMs: Int = 16000,
+    val liveBufferAfterRebufferMs: Int = 5500,
+    val securityShieldEnabled: Boolean = true
 ) {
     companion object {
         const val INSTALLED_APP_VERSION = "2.3.0"

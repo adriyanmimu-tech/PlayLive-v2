@@ -137,6 +137,12 @@ class ExoPlayerManager(private val context: Context) {
     @Volatile
     private var networkDroppedWhileStreamActive: Boolean = false
     private var networkCallbackRegistered: Boolean = false
+    @Volatile
+    private var remoteLiveTargetOffsetMs: Long = 16_000L
+
+    fun updateRemoteLiveTargetOffsetMs(offsetMs: Int) {
+        remoteLiveTargetOffsetMs = offsetMs.toLong().coerceIn(6_000L, 45_000L)
+    }
 
     private val connectivityManager: ConnectivityManager? by lazy {
         runCatching {
@@ -1326,14 +1332,16 @@ class ExoPlayerManager(private val context: Context) {
             )
 
         val isVod = isVodOrHighlightStream(stream)
-        // Smooth Big-Match Live Edge Configuration:
-        // Keeps a safe 16s cushion behind live edge (min 8s, max 45s) so crowded CDN chunk delays
-        // absorb smoothly without constantly hitting zero buffer or BEHIND_LIVE_WINDOW resets.
+        // Smooth Big-Match Live Edge Configuration (remotely tunable from Admin Panel):
+        // Keeps a safe cushion behind live edge so crowded CDN chunk delays absorb smoothly.
+        val targetOffset = remoteLiveTargetOffsetMs.coerceIn(6_000L, 45_000L)
+        val minOffset = (targetOffset / 2L).coerceIn(4_000L, targetOffset)
+        val maxOffset = (targetOffset * 3L).coerceIn(24_000L, 60_000L)
         val liveConfig = if (!isVod) {
             MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(16_000L)
-                .setMinOffsetMs(8_000L)
-                .setMaxOffsetMs(45_000L)
+                .setTargetOffsetMs(targetOffset)
+                .setMinOffsetMs(minOffset)
+                .setMaxOffsetMs(maxOffset)
                 .setMinPlaybackSpeed(0.97f)
                 .setMaxPlaybackSpeed(1.02f)
                 .build()

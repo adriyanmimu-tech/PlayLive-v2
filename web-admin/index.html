@@ -823,7 +823,7 @@
     <header class="top-bar">
       <div class="top-title-wrap">
         <span class="top-title" id="screenTitle">PLAYLIVE</span>
-        <span class="admin-pill">v2.2.1 ADMIN</span>
+        <span class="admin-pill">v2.3.0 ADMIN</span>
       </div>
       <div class="top-actions">
         <button class="auth-btn" id="loginBtn" onclick="openKvConnectModal()" title="Connect Cloudflare Worker KV Cloud Sync">Connect KV</button>
@@ -953,6 +953,7 @@
 
         <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
           <button type="button" class="btn-add" style="background:linear-gradient(135deg,#10b981,#059669);color:#000;" onclick="window.createApiClientLicense()">⚡ Create & Sync Buyer API Key</button>
+          <button type="button" class="btn-secondary" style="border-color:#f59e0b;color:#fbbf24;" onclick="window.notifyExpiringClients()">🔔 Send Expiry Alert to Telegram</button>
         </div>
 
         <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);">
@@ -1221,11 +1222,11 @@
       <div class="cards-list" id="highlightsContainer"></div>
     </section>
 
-    <!-- ================= TAB 5: ADMIN & SETTINGS (Synced Live to PlayLive v2.2.0 APK) ================= -->
+    <!-- ================= TAB 5: ADMIN & SETTINGS (Synced Live to PlayLive v2.3.0 APK) ================= -->
     <section id="view-settings" style="display:none;">
       <div class="editor-panel open" style="border-color:var(--border);">
-        <h3 style="font-size:16.5px;margin-bottom:6px;">PLAYLIVE v2.2.0 — App Control, Theme, Promo Popup & Online Update</h3>
-        <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">এখানে সেভ করা সব সেটিংস Cloudflare KV-তে সেভ হয়ে সরাসরি PlayLive v2.2.0 APK-র ভেতর সিঙ্ক হবে।</p>
+        <h3 style="font-size:16.5px;margin-bottom:6px;">PLAYLIVE v2.3.0 — App Control, Theme, Promo Popup & Online Update</h3>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">এখানে সেভ করা সব সেটিংস Cloudflare KV-তে সেভ হয়ে সরাসরি PlayLive v2.3.0 APK-র ভেতর সিঙ্ক হবে।</p>
         <div class="form-grid">
           <div class="form-group">
             <label>App Header Title (Live UI Sync)</label>
@@ -1296,13 +1297,13 @@
             </div>
           </div>
 
-          <!-- ONLINE IN-APP UPDATE SECTION (Synced to APK v2.2.1) -->
+          <!-- ONLINE IN-APP UPDATE SECTION (Synced to APK v2.3.0) -->
           <div class="form-group" style="grid-column: 1 / -1;margin-top:6px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
-            <label style="color:#00f59b;font-weight:700;">🚀 Online In-App Update System (Current Installed APK: v2.2.1)</label>
+            <label style="color:#00f59b;font-weight:700;">🚀 Online In-App Update System (Current Installed APK: v2.3.0)</label>
           </div>
           <div class="form-group">
-            <label>Latest App Version (Set to 2.3.0 to push Update Popup to v2.2.1 APK)</label>
-            <input id="s_latest_version" value="2.2.1" placeholder="2.2.1 (Set 2.3.0 to push update)" oninput="updateVersionIndicator()" />
+            <label>Latest App Version (Set higher e.g. 2.4.0 to push 1-Click Update)</label>
+            <input id="s_latest_version" value="2.3.0" placeholder="2.3.0 (Set 2.4.0 to push update)" oninput="updateVersionIndicator()" />
           </div>
           <div class="form-group">
             <label>Update Mode (Optional vs Force Update)</label>
@@ -1312,13 +1313,56 @@
             </select>
           </div>
           <div class="form-group" style="grid-column: 1 / -1;">
-            <label>1-Click APK Direct Download / GitHub Release URL</label>
+            <label>Master APK 1-Click Direct Download / GitHub Release URL</label>
             <input id="s_update_url" value="https://github.com/adriyanmimu-tech/Play/releases/latest" placeholder="https://github.com/adriyanmimu-tech/Play/releases/latest" />
+          </div>
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <label>Client / Buyer APK Separate Update URL (Optional — keeps paid clients on their own APK)</label>
+            <input id="s_client_update_url" value="" placeholder="Optional: https://.../client-release.apk (Blank = uses Master URL)" />
           </div>
           <div class="form-group" style="grid-column: 1 / -1;">
             <label>What's New / Update Release Notes (Shown in In-App Update Dialog)</label>
             <input id="s_update_notes" value="নতুন আল্ট্রা-ফাস্ট সার্ভার, বাফার-ফ্রি স্ট্রিমিং এবং নতুন UI আপডেট যুক্ত করা হয়েছে।" />
           </div>
+
+          <!-- NO-REINSTALL REMOTE ENGINE & MAINTENANCE CONTROLS -->
+          <div class="form-group" style="grid-column: 1 / -1;margin-top:6px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
+            <label style="color:#38bdf8;font-weight:700;">⚡ No-APK-Reinstall Remote App & Player Controls</label>
+          </div>
+          <div class="form-group">
+            <label>Maintenance Mode (Instant Lock Screen)</label>
+            <select id="s_maintenance_mode">
+              <option value="false" selected>Live & Active (Normal)</option>
+              <option value="true">Maintenance Mode ON (Shows Notice)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Maintenance Notice Message</label>
+            <input id="s_maintenance_msg" placeholder="সার্ভার আপগ্রেডের কাজ চলছে। কিছুক্ষণ পর আবার চেষ্টা করুন।" />
+          </div>
+          <div class="form-group">
+            <label>Picture-in-Picture (PiP)</label>
+            <select id="s_pip_enabled">
+              <option value="true" selected>Enabled (Auto PiP)</option>
+              <option value="false">Disabled</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Anti-Sniffer Security Shield</label>
+            <select id="s_security_shield">
+              <option value="true" selected>Enabled (Recommended)</option>
+              <option value="false">Temporarily Disabled</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Big-Match Live Edge Cushion (ms)</label>
+            <input id="s_live_offset_ms" type="number" min="6000" max="45000" step="1000" value="16000" />
+          </div>
+          <div class="form-group">
+            <label>Rebuffer Recovery Cushion (ms)</label>
+            <input id="s_live_rebuffer_ms" type="number" min="1500" max="15000" step="500" value="5500" />
+          </div>
+
           <div class="form-group" style="grid-column: 1 / -1;">
             <label>In-App Announcement Banner (Live UI Sync Across All Tabs)</label>
             <input id="s_announce" value="Welcome to PLAYLIVE! All Sports • Live • Anytime • Anywhere in Ultra HD." oninput="applyLiveHeaderPreview()" />
@@ -1329,9 +1373,9 @@
           </div>
         </div>
         <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;">
-          <button class="btn-add" onclick="window.saveSettings()">💾 Save & Broadcast to All PlayLive v2.2.1 Devices</button>
-          <a href="https://github.com/adriyanmimu-tech/Play/releases/latest" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">⬇ Open GitHub v2.2.0 APK Releases</a>
-          <button type="button" class="btn-secondary" onclick="openKvConnectModal()">🔑 Worker KV Connection Settings</button>
+          <button class="btn-add" onclick="window.saveSettings()">💾 Save & Broadcast to All PlayLive v2.3.0 Devices</button>
+          <a href="https://github.com/adriyanmimu-tech/Play/releases/latest" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;">⬇ Open GitHub APK Releases</a>
+          <button type="button" class="btn-secondary" onclick="openKvConnectModal()">🔑 Admin Login / OTP Settings</button>
         </div>
 
         <!-- FIREBASE FIRESTORE PRIMARY CLOUD SYNC CARD -->
@@ -1370,27 +1414,36 @@
     </div>
   </div>
 
-  <!-- CLOUDFLARE KV ADMIN AUTH MODAL (Needed only if opened offline as local file:// / Android HTML Viewer) -->
+  <!-- CLOUDFLARE KV ADMIN AUTH MODAL (Telegram 6-Digit OTP + Admin Secret Fallback) -->
   <div class="modal-backdrop" id="kvConnectModal" onclick="if(event.target===this) closeKvConnectModal()">
     <div class="streams-modal" style="text-align:left;">
       <div style="text-align:center;">
-        <div class="modal-signal-circle">🔑</div>
-        <div class="modal-heading">Connect Cloudflare Admin KV</div>
-        <div class="modal-sub">Hosted URL (<code>workers.dev/?admin=...</code>) অটোমেটিক কানেক্ট হয়। ফাইলটি অফলাইন বা মোবাইল HTML Viewer-এ ওপেন করলে নিচে আপনার Admin ID দিন।</div>
+        <div class="modal-signal-circle">🔐</div>
+        <div class="modal-heading">Admin Login (Telegram OTP / KV)</div>
+        <div class="modal-sub">নিরাপদ লগইনের জন্য আপনার টেলিগ্রামে ৬ ডিজিটের OTP পাঠান অথবা Admin Secret দিন।</div>
       </div>
       <div class="form-grid" style="margin-top:8px;">
-        <div class="form-group">
+        <div class="form-group" style="grid-column: 1 / -1;">
           <label>Cloudflare Worker URL</label>
           <input id="kv_worker_url_input" value="https://masfi-tanha.adriyanmimu.workers.dev" />
         </div>
-        <div class="form-group">
-          <label>Telegram Admin ID / Secret (e.g. 5970208104)</label>
-          <input id="kv_admin_secret_input" type="password" placeholder="Enter Telegram Admin ID (5970208104)" />
+        <div class="form-group" style="grid-column: 1 / -1;padding:10px;border-radius:12px;background:rgba(0,229,255,0.06);border:1px solid rgba(0,229,255,0.22);">
+          <label style="color:#00e5ff;">Option 1: Telegram 6-Digit OTP (Recommended)</label>
+          <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" style="border-color:#00e5ff;color:#00e5ff;" onclick="window.requestAdminOtp()">📩 Send OTP to Telegram</button>
+            <input id="kv_admin_otp_input" inputmode="numeric" maxlength="6" placeholder="6-digit OTP" style="flex:1;min-width:120px;" />
+            <button type="button" class="btn-add" onclick="window.verifyAdminOtp()">✓ Verify OTP</button>
+          </div>
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label>Option 2: Admin Secret / Telegram ID (Optional Fallback)</label>
+          <input id="kv_admin_secret_input" type="password" placeholder="Enter Telegram Admin ID or Admin Secret" />
         </div>
       </div>
-      <div style="margin-top:14px;display:flex;gap:8px;">
-        <button class="btn-add" style="flex:1;justify-content:center;" onclick="saveKvConnectModal()">✓ Connect & Sync Now</button>
-        <button class="cancel-modal-btn" style="flex:0 0 110px;margin-top:0;" onclick="closeKvConnectModal()">Cancel</button>
+      <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn-add" style="flex:1;justify-content:center;" onclick="saveKvConnectModal()">✓ Connect with Secret</button>
+        <button type="button" class="btn-danger" onclick="window.logoutAdminSession()">Logout</button>
+        <button class="cancel-modal-btn" style="flex:0 0 100px;margin-top:0;" onclick="closeKvConnectModal()">Cancel</button>
       </div>
     </div>
   </div>
@@ -1512,12 +1565,21 @@
         return "";
       }
     }
+    function getAdminSessionToken() {
+      try {
+        return (localStorage.getItem("playlive_admin_session_v1") || "").trim();
+      } catch (_) {
+        return "";
+      }
+    }
     async function adminFetch(path, options = {}) {
       const base = getWorkerBase();
       const url = base + path;
       const secret = getAdminSecret();
+      const sessionToken = getAdminSessionToken();
       const headers = { ...(options.headers || {}) };
       if (secret) headers["X-Admin-Secret"] = secret;
+      if (sessionToken) headers["X-Admin-Session"] = sessionToken;
       if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
       // Important: on file:/// or cross-origin, credentials: "include" fails with Access-Control-Allow-Origin: *
       const fetchOpts = {
@@ -1529,8 +1591,9 @@
       const resp = await fetch(url, fetchOpts);
       if (resp.status === 401) {
         kvAuthorized = false;
+        try { localStorage.removeItem("playlive_admin_session_v1"); } catch (_) {}
         updateKvAuthButton("need_auth");
-        throw new Error("Admin KV Unauthorized (401). Connect Admin ID first.");
+        throw new Error("Admin KV Unauthorized (401). Login via OTP or Admin Secret first.");
       }
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data || data.ok === false) {
@@ -1570,13 +1633,79 @@
     window.saveKvConnectModal = async () => {
       const w = (document.getElementById("kv_worker_url_input")?.value || "").trim().replace(/\/+$/, "");
       const s = (document.getElementById("kv_admin_secret_input")?.value || "").trim();
-      if (!s) return showToast("Please enter your Telegram Admin ID / Secret!", true);
+      if (!s) return showToast("Please enter your Telegram Admin ID / Secret or use OTP!", true);
       try {
         if (w) localStorage.setItem("playlive_worker_base_v1", w);
         localStorage.setItem("playlive_admin_secret_v1", s);
       } catch (_) {}
       closeKvConnectModal();
       await refreshEverything();
+    };
+    window.requestAdminOtp = async () => {
+      try {
+        const w = (document.getElementById("kv_worker_url_input")?.value || "").trim().replace(/\/+$/, "");
+        if (w) localStorage.setItem("playlive_worker_base_v1", w);
+        const resp = await fetch(`${getWorkerBase()}/api/admin/auth/request-otp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" }
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data || !data.ok) {
+          return showToast((data && data.error) || `HTTP ${resp.status}`, true);
+        }
+        showToast("✓ 6-Digit OTP sent to your Telegram Admin chat!");
+        document.getElementById("kv_admin_otp_input")?.focus();
+      } catch (e) {
+        showToast(`OTP Error: ${e.message}`, true);
+      }
+    };
+    window.verifyAdminOtp = async () => {
+      try {
+        const w = (document.getElementById("kv_worker_url_input")?.value || "").trim().replace(/\/+$/, "");
+        if (w) localStorage.setItem("playlive_worker_base_v1", w);
+        const code = (document.getElementById("kv_admin_otp_input")?.value || "").trim();
+        if (!/^\d{6}$/.test(code)) return showToast("Enter the 6-digit OTP from Telegram.", true);
+        const resp = await fetch(`${getWorkerBase()}/api/admin/auth/verify-otp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: isHostedSameOrigin() ? "same-origin" : "omit",
+          body: JSON.stringify({ otp: code })
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data || !data.ok) {
+          return showToast((data && data.error) || `HTTP ${resp.status}`, true);
+        }
+        if (data.sessionToken) {
+          localStorage.setItem("playlive_admin_session_v1", data.sessionToken);
+        }
+        closeKvConnectModal();
+        showToast("✓ Admin OTP Verified (7-day session active)!");
+        await refreshEverything();
+      } catch (e) {
+        showToast(`Verify Error: ${e.message}`, true);
+      }
+    };
+    window.logoutAdminSession = async () => {
+      try {
+        localStorage.removeItem("playlive_admin_session_v1");
+        localStorage.removeItem("playlive_admin_secret_v1");
+        await fetch(`${getWorkerBase()}/api/admin/auth/logout`, {
+          method: "POST",
+          credentials: isHostedSameOrigin() ? "same-origin" : "omit"
+        }).catch(() => {});
+      } catch (_) {}
+      kvAuthorized = false;
+      updateKvAuthButton("need_auth");
+      closeKvConnectModal();
+      showToast("Logged out of Admin Session.");
+    };
+    window.notifyExpiringClients = async () => {
+      try {
+        const data = await adminFetch("/api/admin/notify-expiring", { method: "POST" });
+        showToast(`✓ Sent Telegram report (${data.expiringSoonCount} expiring soon, ${data.expiredCount} expired).`);
+      } catch (e) {
+        showToast(`Alert failed: ${e.message}`, true);
+      }
     };
 
     // Stream PLV1 AES-128-CBC encryption/decryption (Synced with APK SecurityVault.kt)
@@ -1886,6 +2015,28 @@
               if (decUrl && !decUrl.includes("tmpfiles.org")) {
                 document.getElementById("s_update_url").value = decUrl;
               }
+            }
+            if (payload.clientUpdateDownloadUrl && document.getElementById("s_client_update_url")) {
+              const decClientUrl = await decryptPlv1Stream(payload.clientUpdateDownloadUrl);
+              document.getElementById("s_client_update_url").value = decClientUrl || "";
+            }
+            if (typeof payload.maintenanceMode === "boolean" && document.getElementById("s_maintenance_mode")) {
+              document.getElementById("s_maintenance_mode").value = String(payload.maintenanceMode);
+            }
+            if (typeof payload.maintenanceMessage === "string" && document.getElementById("s_maintenance_msg")) {
+              document.getElementById("s_maintenance_msg").value = payload.maintenanceMessage;
+            }
+            if (typeof payload.pipEnabled === "boolean" && document.getElementById("s_pip_enabled")) {
+              document.getElementById("s_pip_enabled").value = String(payload.pipEnabled);
+            }
+            if (typeof payload.securityShieldEnabled === "boolean" && document.getElementById("s_security_shield")) {
+              document.getElementById("s_security_shield").value = String(payload.securityShieldEnabled);
+            }
+            if (payload.liveTargetOffsetMs && document.getElementById("s_live_offset_ms")) {
+              document.getElementById("s_live_offset_ms").value = String(payload.liveTargetOffsetMs);
+            }
+            if (payload.liveBufferAfterRebufferMs && document.getElementById("s_live_rebuffer_ms")) {
+              document.getElementById("s_live_rebuffer_ms").value = String(payload.liveBufferAfterRebufferMs);
             }
           }
         } catch (_) {}
@@ -2497,6 +2648,18 @@
         </div>
       `;
       window.playStreamInModal(url.trim(), label);
+      if (kvAuthorized || getAdminSecret() || getAdminSessionToken() || isHostedSameOrigin()) {
+        adminFetch("/api/admin/check-stream", {
+          method: "POST",
+          body: JSON.stringify({ url: url.trim() })
+        }).then((res) => {
+          const badgeEl = document.getElementById("modalStreamsList");
+          if (badgeEl && res) {
+            const color = res.online ? "#34d399" : "#fb7185";
+            badgeEl.insertAdjacentHTML("beforeend", `<div style="margin-top:6px;padding:7px 11px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid ${color};font-size:11.5px;color:${color};font-weight:700;">Worker Health Check: ${escHtml(res.message || "")}</div>`);
+          }
+        }).catch(() => {});
+      }
     };
     window.testStreamFromInput = (urlInputId, nameInputId) => {
       const url = (document.getElementById(urlInputId)?.value || "").trim();
@@ -3129,6 +3292,8 @@
       try {
         const rawUpdateUrl = document.getElementById("s_update_url").value.trim() || DEFAULT_RELEASE_URL;
         const encUpdateUrl = await encryptPlv1Stream(rawUpdateUrl);
+        const rawClientUpdateUrl = (document.getElementById("s_client_update_url")?.value || "").trim();
+        const encClientUpdateUrl = rawClientUpdateUrl ? await encryptPlv1Stream(rawClientUpdateUrl) : "";
         const rawPromoStream = (document.getElementById("s_promo_stream")?.value || "").trim();
         const encPromoStream = rawPromoStream ? await encryptPlv1Stream(rawPromoStream) : "";
         const latestVer = document.getElementById("s_latest_version").value.trim() || INSTALLED_APK_VERSION;
@@ -3146,6 +3311,7 @@
           version: latestVer,
           latestVersion: latestVer,
           updateDownloadUrl: encUpdateUrl,
+          clientUpdateDownloadUrl: encClientUpdateUrl,
           updateReleaseNotes: document.getElementById("s_update_notes").value.trim(),
           forceUpdate: document.getElementById("s_force_update").value === "true",
           heroBannerVisible: document.getElementById("s_hero_visible").value !== "false",
@@ -3153,10 +3319,16 @@
           promoPopupTitle: (document.getElementById("s_promo_title")?.value || "").trim(),
           promoPopupMessage: (document.getElementById("s_promo_msg")?.value || "").trim(),
           promoPopupImageUrl: (document.getElementById("s_promo_img")?.value || "").trim(),
-          promoPopupStreamUrl: encPromoStream
+          promoPopupStreamUrl: encPromoStream,
+          maintenanceMode: document.getElementById("s_maintenance_mode")?.value === "true",
+          maintenanceMessage: (document.getElementById("s_maintenance_msg")?.value || "").trim(),
+          pipEnabled: document.getElementById("s_pip_enabled")?.value !== "false",
+          securityShieldEnabled: document.getElementById("s_security_shield")?.value !== "false",
+          liveTargetOffsetMs: parseInt(document.getElementById("s_live_offset_ms")?.value || "16000", 10),
+          liveBufferAfterRebufferMs: parseInt(document.getElementById("s_live_rebuffer_ms")?.value || "5500", 10)
         };
         await saveCloudCatalogDoc("config_global_app_config", "config", payload.appTitle, payload);
-        showToast("✓ All Live UI Settings, Theme, Popup & Update synced to PlayLive v2.2.0 APK!");
+        showToast("✓ All Live UI Settings, Remote Controls & Update synced to PlayLive v2.3.0 APK!");
       } catch (e) { handleCloudWriteError(e); }
     };
 

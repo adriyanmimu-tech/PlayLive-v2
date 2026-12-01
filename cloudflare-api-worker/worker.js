@@ -20,6 +20,7 @@ const FIRESTORE_PROJECT_ID = "gen-lang-client-0892865695";
 const FIRESTORE_DB_ID = "ai-studio-android-masfitan-78ded9dc-f39f-470c-86be-568fc24a8466";
 const KV_CLIENTS_KEY = "playlive_clients_registry_v1";
 const KV_CLOUD_CATALOG_KEY = "playlive_app_cloud_catalog_v1";
+const KV_ADMIN_OTP_KEY = "playlive_admin_otp_v1";
 
 // Obfuscated Upstream & AES-128-CBC Vault (Synced with SecurityVault.kt)
 const MASTER_MASK = [0x5A, 0x3C, 0x7E, 0x19, 0xA4, 0x6B, 0xD2, 0x8F, 0x41, 0xE7, 0x23, 0x9C, 0x55, 0xB8, 0x12, 0x77];
@@ -61,7 +62,7 @@ async function decryptPlv1Text(rawOrCipher) {
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Api-Key, X-Username, X-App-Package, X-Admin-Secret",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Api-Key, X-Username, X-App-Package, X-Admin-Secret, X-Admin-Session",
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store, no-cache, must-revalidate",
   "X-Content-Type-Options": "nosniff"
@@ -783,11 +784,41 @@ async function saveAppCloudCatalog(env, catalogMap) {
 
 function isAuthorizedAdminRequest(request, url, env) {
   const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+  const customSecret = String((env && env.ADMIN_SECRET) || "").trim();
   const qSecret = (url.searchParams.get("admin") || url.searchParams.get("secret") || "").trim();
   const hdrSecret = (request.headers.get("X-Admin-Secret") || "").trim();
   const cookieHeader = request.headers.get("Cookie") || "";
   const hasAdminCookie = cookieHeader.split(";").some((p) => p.trim() === `plv_admin=${adminId}`);
-  return hasAdminCookie || qSecret === adminId || hdrSecret === adminId;
+  const matchesSecret = (val) => Boolean(val) && (val === adminId || (customSecret && val === customSecret));
+  return hasAdminCookie || matchesSecret(qSecret) || matchesSecret(hdrSecret);
+}
+
+function getCookieValue(request, cookieName) {
+  const cookieHeader = request.headers.get("Cookie") || "";
+  const prefix = `${cookieName}=`;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length).trim();
+    }
+  }
+  return "";
+}
+
+async function isAuthorizedAdminRequestAsync(request, url, env) {
+  if (isAuthorizedAdminRequest(request, url, env)) {
+    return { authorized: true, mode: "secret" };
+  }
+  const sessionToken =
+    (request.headers.get("X-Admin-Session") || "").trim() ||
+    getCookieValue(request, "plv_session");
+  if (sessionToken) {
+    const verified = await verifyEdgeToken(sessionToken);
+    if (verified && verified.role === "admin") {
+      return { authorized: true, mode: "otp_session" };
+    }
+  }
+  return { authorized: false, mode: "none" };
 }
 
 function validateLicenseRecord(license, reqPackage) {
@@ -2131,9 +2162,105 @@ export default {
       });
     }
 
-    // Admin Panel API Endpoints (Authenticated via plv_admin cookie or X-Admin-Secret)
+    // Admin Panel Authentication (Telegram 6-Digit OTP + Signed Session Token) & API Endpoints
+    if (url.pathname === "/api/admin/auth/status" && request.method === "GET") {
+      const authState = await isAuthorizedAdminRequestAsync(request, url, env);
+      return jsonResponse({
+        ok: true,
+        authenticated: authState.authorized,
+        authMode: authState.mode,
+        otpAvailable: Boolean(env && env.TELEGRAM_BOT_TOKEN && env.CLIENTS_KV)
+      });
+    }
+
+    if (url.pathname === "/api/admin/auth/request-otp" && request.method === "POST") {
+      if (!env || !env.CLIENTS_KV) {
+        return jsonResponse({ ok: false, error: "CLIENTS_KV is not bound on Cloudflare Worker." }, 500);
+      }
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return jsonResponse({ ok: false, error: "TELEGRAM_BOT_TOKEN secret missing in Worker." }, 400);
+      }
+      const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+      const existingRaw = await env.CLIENTS_KV.get(KV_ADMIN_OTP_KEY).catch(() => null);
+      const existingOtp = safeJsonParse(existingRaw, null);
+      const now = Date.now();
+      if (existingOtp && existingOtp.sentAt && now - existingOtp.sentAt < 15000) {
+        const waitSec = Math.ceil((15000 - (now - existingOtp.sentAt)) / 1000);
+        return jsonResponse({ ok: false, error: `Please wait ${waitSec}s before requesting another OTP.` }, 429);
+      }
+      const randBytes = new Uint32Array(1);
+      crypto.getRandomValues(randBytes);
+      const code = String(100000 + (randBytes[0] % 900000));
+      await env.CLIENTS_KV.put(
+        KV_ADMIN_OTP_KEY,
+        JSON.stringify({ code, sentAt: now, exp: now + 5 * 60_000, attempts: 0 }),
+        { expirationTtl: 360 }
+      );
+      const tgRes = await tgApi(env, "sendMessage", {
+        chat_id: adminId,
+        text: `🔐 <b>PlayLive Admin Panel Login OTP</b>\n\nCode: <code>${code}</code>\nValid for <b>5 minutes</b>.\n\n⚠️ If you did not request this login, ignore it.`,
+        parse_mode: "HTML"
+      });
+      if (!tgRes || !tgRes.ok) {
+        return jsonResponse({ ok: false, error: "Failed to send OTP via Telegram Bot." }, 502);
+      }
+      return jsonResponse({ ok: true, message: "6-digit OTP sent to your Telegram Admin chat." });
+    }
+
+    if (url.pathname === "/api/admin/auth/verify-otp" && request.method === "POST") {
+      if (!env || !env.CLIENTS_KV) {
+        return jsonResponse({ ok: false, error: "CLIENTS_KV is not bound on Cloudflare Worker." }, 500);
+      }
+      const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+      const body = await request.json().catch(() => null);
+      const inputCode = cleanStr(body && (body.otp || body.code)).replace(/\s+/g, "");
+      if (!/^\d{6}$/.test(inputCode)) {
+        return jsonResponse({ ok: false, error: "Enter a valid 6-digit OTP code." }, 400);
+      }
+      const storedRaw = await env.CLIENTS_KV.get(KV_ADMIN_OTP_KEY).catch(() => null);
+      const storedOtp = safeJsonParse(storedRaw, null);
+      const now = Date.now();
+      if (!storedOtp || !storedOtp.code || (storedOtp.exp && now > storedOtp.exp)) {
+        return jsonResponse({ ok: false, error: "OTP expired or not requested. Request a new OTP." }, 401);
+      }
+      if ((storedOtp.attempts || 0) >= 5) {
+        await env.CLIENTS_KV.delete(KV_ADMIN_OTP_KEY).catch(() => {});
+        return jsonResponse({ ok: false, error: "Too many wrong OTP attempts. Request a new code." }, 429);
+      }
+      if (inputCode !== storedOtp.code) {
+        storedOtp.attempts = (storedOtp.attempts || 0) + 1;
+        await env.CLIENTS_KV.put(KV_ADMIN_OTP_KEY, JSON.stringify(storedOtp), { expirationTtl: 300 }).catch(() => {});
+        if (env.TELEGRAM_BOT_TOKEN) {
+          await tgApi(env, "sendMessage", {
+            chat_id: adminId,
+            text: `🚨 <b>Security Alert:</b> Wrong Admin OTP entered (${storedOtp.attempts}/5) from IP ${escapeHtml(request.headers.get("CF-Connecting-IP") || "unknown")}.`,
+            parse_mode: "HTML"
+          }).catch(() => {});
+        }
+        return jsonResponse({ ok: false, error: "Incorrect OTP code." }, 401);
+      }
+      await env.CLIENTS_KV.delete(KV_ADMIN_OTP_KEY).catch(() => {});
+      const expMs = now + 7 * 24 * 3600 * 1000;
+      const sessionToken = await signEdgeToken({ role: "admin", adminId, iat: now, exp: expMs });
+      const headers = new Headers(CORS_HEADERS);
+      headers.append("Set-Cookie", `plv_session=${sessionToken}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=${7 * 86400}`);
+      return new Response(JSON.stringify({ ok: true, sessionToken, expiresAtEpochMs: expMs }), {
+        status: 200,
+        headers
+      });
+    }
+
+    if (url.pathname === "/api/admin/auth/logout" && request.method === "POST") {
+      const headers = new Headers(CORS_HEADERS);
+      headers.append("Set-Cookie", "plv_session=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+      headers.append("Set-Cookie", "plv_admin=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+    }
+
+    // Admin Panel API Endpoints (Authenticated via plv_session, X-Admin-Session, plv_admin cookie, or X-Admin-Secret)
     if (url.pathname.startsWith("/api/admin/")) {
-      if (!isAuthorizedAdminRequest(request, url, env)) {
+      const adminAuth = await isAuthorizedAdminRequestAsync(request, url, env);
+      if (!adminAuth.authorized) {
         return jsonResponse({ ok: false, error: "Unauthorized Admin Request" }, 401);
       }
       if (url.pathname === "/api/admin/cloud-items" && request.method === "GET") {
@@ -2284,6 +2411,101 @@ export default {
           };
         }))).filter(Boolean);
         return jsonResponse({ ok: true, streams });
+      }
+      if (url.pathname === "/api/admin/check-stream" && request.method === "POST") {
+        const body = await request.json().catch(() => null);
+        const rawInputUrl = cleanStr(body && body.url);
+        if (!rawInputUrl) {
+          return jsonResponse({ ok: false, error: "Missing stream url" }, 400);
+        }
+        const decUrl = await decryptPlv1Text(rawInputUrl);
+        const parsed = parsePipeLinkAndHeaders(decUrl, body || {});
+        const targetUrl = parsed.cleanUrl || decUrl.split("|")[0].trim();
+        if (!/^https?:\/\//i.test(targetUrl)) {
+          return jsonResponse({ ok: true, online: false, statusCode: 0, latencyMs: 0, message: "Invalid HTTP/HTTPS URL" });
+        }
+        const startedAt = Date.now();
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 6500);
+        try {
+          const reqHeaders = {
+            "User-Agent": parsed.headers["User-Agent"] || "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36",
+            ...(parsed.headers || {})
+          };
+          const resp = await fetch(targetUrl, {
+            method: "GET",
+            headers: reqHeaders,
+            redirect: "follow",
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          const latencyMs = Date.now() - startedAt;
+          const contentType = resp.headers.get("Content-Type") || "unknown";
+          const snippet = resp.ok ? (await resp.text().catch(() => "")).slice(0, 512) : "";
+          const isPlaylist =
+            /#EXTM3U/i.test(snippet) ||
+            /<MPD/i.test(snippet) ||
+            /mpegurl|dash\+xml/i.test(contentType) ||
+            /\.(m3u8|mpd)(\?|$)/i.test(targetUrl);
+          return jsonResponse({
+            ok: true,
+            online: resp.ok,
+            statusCode: resp.status,
+            latencyMs,
+            contentType,
+            isPlaylist,
+            message: resp.ok
+              ? `Online (${resp.status}) • ${latencyMs}ms${isPlaylist ? " • Manifest OK" : ""}`
+              : `HTTP ${resp.status} (${latencyMs}ms)`
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          return jsonResponse({
+            ok: true,
+            online: false,
+            statusCode: 0,
+            latencyMs: Date.now() - startedAt,
+            message: err && err.name === "AbortError" ? "Timeout (>6.5s)" : (err && err.message) || "Fetch failed"
+          });
+        }
+      }
+      if (url.pathname === "/api/admin/notify-expiring" && request.method === "POST") {
+        if (!env || !env.CLIENTS_KV || !env.TELEGRAM_BOT_TOKEN) {
+          return jsonResponse({ ok: false, error: "CLIENTS_KV or TELEGRAM_BOT_TOKEN missing" }, 400);
+        }
+        const adminId = String((env && env.TELEGRAM_ADMIN_ID) || "5970208104").trim();
+        const reg = (await loadKvRegistry(env, true)) || {};
+        const now = Date.now();
+        const soonWindow = 48 * 3600 * 1000;
+        const expiringSoon = [];
+        const expiredList = [];
+        for (const c of Object.values(reg)) {
+          if (!c || c.deleted || !c.expiresAtEpochMs) continue;
+          const diff = c.expiresAtEpochMs - now;
+          const label = `${escapeHtml(c.clientName || c.username)} (<code>${escapeHtml(c.username)}</code>)`;
+          if (diff <= 0) {
+            expiredList.push(`🔴 ${label} — Expired`);
+          } else if (diff <= soonWindow) {
+            const hrs = Math.max(1, Math.round(diff / 3600000));
+            expiringSoon.push(`🟡 ${label} — ${hrs}h left`);
+          }
+        }
+        const summaryLines = [
+          "📊 <b>PlayLive Client Expiry Report</b>",
+          "",
+          ...(expiringSoon.length ? ["<b>Expiring within 48h:</b>", ...expiringSoon, ""] : ["✅ No active clients expiring within 48h.", ""]),
+          ...(expiredList.length ? ["<b>Already Expired:</b>", ...expiredList.slice(0, 15)] : [])
+        ];
+        await tgApi(env, "sendMessage", {
+          chat_id: adminId,
+          text: summaryLines.join("\n"),
+          parse_mode: "HTML"
+        });
+        return jsonResponse({
+          ok: true,
+          expiringSoonCount: expiringSoon.length,
+          expiredCount: expiredList.length
+        });
       }
       return jsonResponse({ ok: false, error: "Unknown admin API route" }, 404);
     }

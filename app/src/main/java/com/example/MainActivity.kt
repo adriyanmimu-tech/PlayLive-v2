@@ -137,7 +137,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (::playerManager.isInitialized && playerManager.isPlaying.value) {
+        val pipAllowed = if (::repository.isInitialized) repository.config.value.pipEnabled else true
+        if (pipAllowed && ::playerManager.isInitialized && playerManager.isPlaying.value) {
             triggerPictureInPicture()
         }
     }
@@ -234,23 +235,35 @@ fun FootballLiveTvApp(
         mutableStateOf(com.example.security.SecurityThreatReport())
     }
 
-    // Run anti-sniffer / anti-proxy / anti-hook shield off the UI thread on launch & resume
-    LaunchedEffect(Unit) {
-        val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
-        securityThreatReport = report
-        if (report.isThreatDetected) {
-            playerManager.stopAndClear()
+    // Run anti-sniffer / anti-proxy / anti-hook shield off the UI thread when enabled remotely
+    LaunchedEffect(config.securityShieldEnabled) {
+        if (!config.securityShieldEnabled) {
+            securityThreatReport = com.example.security.SecurityThreatReport()
+        } else {
+            val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+            securityThreatReport = report
+            if (report.isThreatDetected) {
+                playerManager.stopAndClear()
+            }
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    LaunchedEffect(config.liveTargetOffsetMs) {
+        playerManager.updateRemoteLiveTargetOffsetMs(config.liveTargetOffsetMs)
+    }
+
+    DisposableEffect(lifecycleOwner, config.securityShieldEnabled) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
                 coroutineScope.launch {
-                    val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
-                    securityThreatReport = report
-                    if (report.isThreatDetected) {
-                        playerManager.stopAndClear()
+                    if (!config.securityShieldEnabled) {
+                        securityThreatReport = com.example.security.SecurityThreatReport()
+                    } else {
+                        val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+                        securityThreatReport = report
+                        if (report.isThreatDetected) {
+                            playerManager.stopAndClear()
+                        }
                     }
                 }
             }
@@ -294,7 +307,15 @@ fun FootballLiveTvApp(
         }
     }
 
-    val hasUpdateAvailable = remember(config.latestVersion, config.updateDownloadUrl) {
+    val effectiveUpdateUrl = remember(config.activeClientLicenseKey, config.clientUpdateDownloadUrl, config.updateDownloadUrl) {
+        if (config.activeClientLicenseKey.isNotBlank() && config.clientUpdateDownloadUrl.isNotBlank()) {
+            config.clientUpdateDownloadUrl
+        } else {
+            config.updateDownloadUrl
+        }
+    }
+
+    val hasUpdateAvailable = remember(config.latestVersion, effectiveUpdateUrl) {
         val targetVer = config.latestVersion.trim().removePrefix("v").removePrefix("V")
         val installedVer = AppConfig.INSTALLED_APP_VERSION.trim().removePrefix("v").removePrefix("V")
         fun parseVer(v: String): List<Int> = v.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
@@ -313,7 +334,7 @@ fun FootballLiveTvApp(
             }
             newer
         }
-        isNewer && config.updateDownloadUrl.isNotBlank()
+        isNewer && effectiveUpdateUrl.isNotBlank()
     }
 
     LaunchedEffect(hasUpdateAvailable, config.latestVersion, config.forceUpdate) {
@@ -355,15 +376,17 @@ fun FootballLiveTvApp(
     }
 
     fun startPlaying(match: LiveMatch?, title: String?, streams: List<StreamSource>) {
-        if (com.example.security.AppSecurityShield.isCaptureThreatActive) {
+        if (config.securityShieldEnabled && com.example.security.AppSecurityShield.isCaptureThreatActive) {
             playerManager.stopAndClear()
             return
         }
-        coroutineScope.launch {
-            val check = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
-            securityThreatReport = check
-            if (check.isThreatDetected) {
-                playerManager.stopAndClear()
+        if (config.securityShieldEnabled) {
+            coroutineScope.launch {
+                val check = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+                securityThreatReport = check
+                if (check.isThreatDetected) {
+                    playerManager.stopAndClear()
+                }
             }
         }
         val nonPointerStreams = streams.filter { s ->
@@ -501,7 +524,7 @@ fun FootballLiveTvApp(
     }
 
     // Block all UI & stream access if a packet sniffer, proxy, MITM certificate, or hook tool is active
-    if (securityThreatReport.isThreatDetected) {
+    if (config.securityShieldEnabled && securityThreatReport.isThreatDetected) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -551,6 +574,68 @@ fun FootballLiveTvApp(
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Re-Scan Device Security", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        return
+    }
+
+    // Remote Online Maintenance Mode (Controlled live from Admin Panel without rebuilding APK)
+    if (config.maintenanceMode) {
+        LaunchedEffect(Unit) {
+            playerManager.stopAndClear()
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, CyanAccent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Server Maintenance",
+                    tint = CyanAccent,
+                    modifier = Modifier.size(52.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "SERVER MAINTENANCE",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = config.maintenanceMessage.ifBlank {
+                        "সার্ভার আপগ্রেডের কাজ চলছে। কিছুক্ষণ পর আবার চেষ্টা করুন।"
+                    },
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            runCatching { repository.syncFromRemoteFeed() }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Check Again", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1330,7 +1415,7 @@ fun FootballLiveTvApp(
             confirmButton = {
                 Button(
                     onClick = {
-                        val rawTargetUrl = SecurityVault.decryptStreamPayload(config.updateDownloadUrl).trim()
+                        val rawTargetUrl = SecurityVault.decryptStreamPayload(effectiveUpdateUrl).trim()
                         if (rawTargetUrl.startsWith("http://") || rawTargetUrl.startsWith("https://")) {
                             coroutineScope.launch {
                                 val resolvedUrl = repository.resolveDirectApkDownloadUrl(rawTargetUrl)
