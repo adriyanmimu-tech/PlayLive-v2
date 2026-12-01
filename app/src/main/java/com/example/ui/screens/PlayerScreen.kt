@@ -203,6 +203,8 @@ fun PlayerScreen(
                     currentPosition = currentPosition,
                     duration = duration,
                     currentStream = currentStream,
+                    errorMessage = errorMessage,
+                    autoFallbackCountdown = autoFallbackCountdown,
                     onToggleLock = { isControlsLocked = !isControlsLocked },
                     onToggleMute = { playerManager.toggleMute() },
                     onToggleLowQuality = { playerManager.toggleLowQualityMode() },
@@ -222,6 +224,10 @@ fun PlayerScreen(
                         }
                     },
                     onOpenStreams = { showStreamPickerModal = true },
+                    onRetry = {
+                        currentStream?.let { playerManager.playStream(it, isLowQualityMode) }
+                    },
+                    onNextFallback = { switchToNextAvailableStream() },
                     onBack = {
                         isFullscreen = false
                         (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -568,7 +574,8 @@ fun PlayerScreen(
                 matchTournament = match?.tournament,
                 matchStatus = match?.status?.name ?: "LIVE",
                 onStreamSelected = { selected ->
-                    playerManager.playStream(selected, forceLowQuality)
+                    showStreamPickerModal = false
+                    playerManager.playStream(selected, isLowQualityMode)
                 },
                 onDismiss = { showStreamPickerModal = false }
             )
@@ -952,6 +959,8 @@ fun FullscreenPlayerOverlay(
     currentPosition: Long,
     duration: Long,
     currentStream: StreamSource?,
+    errorMessage: String? = null,
+    autoFallbackCountdown: Int = 0,
     onToggleLock: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleLowQuality: () -> Unit = {},
@@ -962,16 +971,84 @@ fun FullscreenPlayerOverlay(
     onToggleFullscreen: () -> Unit,
     onToggleAspectRatio: () -> Unit,
     onOpenStreams: () -> Unit,
+    onRetry: () -> Unit = {},
+    onNextFallback: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var showControls by remember { mutableStateOf(true) }
+
+    LaunchedEffect(showControls, isPlaying) {
+        if (showControls && isPlaying) {
+            kotlinx.coroutines.delay(3500L)
+            showControls = false
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable { showControls = !showControls }
     ) {
-        if (isBuffering) {
+        if (errorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.90f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = LiveRed, modifier = Modifier.size(42.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (autoFallbackCountdown > 0) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Switching to next backup server in ${autoFallbackCountdown}s...",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = GoldYellow,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onNextFallback,
+                            colors = ButtonDefaults.buttonColors(containerColor = CyanAccent)
+                        ) {
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Next Server", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                        ) {
+                            Text("Retry", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenStreams,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                        ) {
+                            Text("All Servers", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onBack,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                        ) {
+                            Text("Exit", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        } else if (isBuffering) {
             CircularProgressIndicator(
                 color = CyanAccent,
                 modifier = Modifier
@@ -981,25 +1058,27 @@ fun FullscreenPlayerOverlay(
         }
 
         // Lock button is always visible on right
-        IconButton(
-            onClick = onToggleLock,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(16.dp)
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.6f))
-                .border(1.dp, if (isLocked) GoldYellow else Color.White, CircleShape)
-        ) {
-            Icon(
-                if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                contentDescription = "Lock",
-                tint = if (isLocked) GoldYellow else Color.White,
-                modifier = Modifier.size(22.dp)
-            )
+        if (errorMessage == null) {
+            IconButton(
+                onClick = onToggleLock,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .border(1.dp, if (isLocked) GoldYellow else Color.White, CircleShape)
+            ) {
+                Icon(
+                    if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = "Lock",
+                    tint = if (isLocked) GoldYellow else Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
 
-        if (showControls && !isLocked) {
+        if (showControls && errorMessage == null && !isLocked) {
             // Top Bar
             Row(
                 modifier = Modifier

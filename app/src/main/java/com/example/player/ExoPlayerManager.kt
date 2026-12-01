@@ -302,14 +302,14 @@ class ExoPlayerManager(private val context: Context) {
     }
 
     // Shared high-performance & anti-sniffer OkHttpClient:
-    // Tuned with fast timeouts (8s connect / 12s read) so congested big-match CDNs fail over rapidly instead of hanging 30s+.
+    // Tuned for congested big-match CDNs (10s connect / 18s read) so slow chunks finish without premature timeouts.
     private val streamHttpClient: OkHttpClient by lazy {
         com.example.security.AppSecurityShield.configureSecureOkHttp(
             OkHttpClient.Builder()
                 .dns(fastDns)
                 .connectionPool(ConnectionPool(40, 5, TimeUnit.MINUTES))
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(18, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
@@ -338,8 +338,10 @@ class ExoPlayerManager(private val context: Context) {
         private var transferStarted: Boolean = false
 
         override fun addTransferListener(transferListener: TransferListener) {
-            delegate.addTransferListener(transferListener)
-            transferListeners.add(transferListener)
+            if (transferListener !in transferListeners) {
+                transferListeners.add(transferListener)
+                delegate.addTransferListener(transferListener)
+            }
         }
 
         private fun shouldAccelerateSegment(dataSpec: DataSpec): Boolean {
@@ -408,7 +410,7 @@ class ExoPlayerManager(private val context: Context) {
                     val totalSize = contentRange.substringAfterLast('/', "").trim().toLongOrNull() ?: -1L
                     val firstBytes = firstResp.body?.use { it.bytes() } ?: ByteArray(0)
 
-                    if (totalSize <= 0L || firstBytes.isEmpty()) {
+                    if (totalSize <= 0L || totalSize > 32L * 1024L * 1024L || firstBytes.isEmpty()) {
                         usingDelegate = true
                         return delegate.open(dataSpec)
                     }
@@ -545,6 +547,10 @@ class ExoPlayerManager(private val context: Context) {
 
         override fun getUri(): Uri? {
             return if (usingDelegate) delegate.uri else currentDataSpec?.uri
+        }
+
+        override fun getResponseHeaders(): Map<String, List<String>> {
+            return if (usingDelegate) delegate.responseHeaders else emptyMap()
         }
 
         override fun close() {
@@ -707,13 +713,13 @@ class ExoPlayerManager(private val context: Context) {
                 .setAllowedVideoJoiningTimeMs(3_000L)
 
             // Anti-Freeze Adaptive Bitrate (ABR):
-            // - Conservative 72% bandwidth headroom prevents sudden spikes to 1080p that choke on the next live chunk
-            // - Fast 2.0s step-down on congestion, steady 8.0s before upscaling quality
+            // - Conservative 65% bandwidth headroom prevents sudden spikes to 1080p that choke on the next live chunk
+            // - Fast 1.8s step-down on congestion, steady 12.0s before upscaling quality
             val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
-                8_000, // minDurationForQualityIncreaseMs (stable bandwidth check before FHD jump)
-                2_000, // maxDurationForQualityDecreaseMs (instant step-down to keep video fluid)
-                8_000, // minDurationToRetainAfterDiscardMs
-                0.72f  // bandwidthFraction (safe 28% cushion for big-match CDN variance)
+                12_000, // minDurationForQualityIncreaseMs (stable bandwidth check before FHD jump)
+                1_800,  // maxDurationForQualityDecreaseMs (instant step-down to keep video fluid)
+                10_000, // minDurationToRetainAfterDiscardMs
+                0.65f   // bandwidthFraction (safe 35% cushion for big-match CDN variance)
             )
             val trackSelector = DefaultTrackSelector(
                 context,
@@ -727,16 +733,16 @@ class ExoPlayerManager(private val context: Context) {
             }
 
             // Anti-Stutter Big-Match Buffer Tuning:
-            // - 1.5s bufferForPlaybackMs for snappy initial start
-            // - 3.0s bufferForPlaybackAfterRebufferMs stops repeated freeze/resume loops on congested CDNs
+            // - 2.2s bufferForPlaybackMs for snappy initial start
+            // - 5.5s bufferForPlaybackAfterRebufferMs stops repeated freeze/resume loops on congested CDNs
             // - 50s minBuffer / 120s maxBuffer builds a deep cushion whenever bandwidth spikes
             val loadControl = DefaultLoadControl.Builder()
                 .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
                 .setBufferDurationsMs(
                     50_000,  // min buffer 50s ahead
                     120_000, // max buffer 120s ahead
-                    1_500,   // 1.5s start buffer
-                    3_000    // 3.0s re-buffer recovery cushion (prevents stutter loops)
+                    2_200,   // 2.2s start buffer
+                    5_500    // 5.5s re-buffer recovery cushion (prevents stutter loops)
                 )
                 .setTargetBufferBytes(128 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -942,9 +948,9 @@ class ExoPlayerManager(private val context: Context) {
             if (hasReachedReadyForCurrentStream) {
                 var lastBuffered = exoPlayer?.bufferedPosition ?: 0L
                 var zeroProgressChecks = 0
-                // Poll every 3.5s; only act if genuinely frozen (no buffer growth) for >= 7s
-                repeat(4) {
-                    delay(3_500L)
+                // Poll every 4.0s; tolerate slow big-match segments up to 12s before resyncing, 20s before failover
+                repeat(5) {
+                    delay(4_000L)
                     val p = exoPlayer ?: return@launch
                     if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) return@launch
                     val curBuffered = p.bufferedPosition
@@ -954,8 +960,8 @@ class ExoPlayerManager(private val context: Context) {
                     } else {
                         zeroProgressChecks++
                     }
-                    if (zeroProgressChecks == 2) {
-                        // Dead socket for 7s with zero progress: gently resync without nuking VOD position
+                    if (zeroProgressChecks == 3) {
+                        // Dead socket for 12s with zero progress: gently resync without nuking VOD position
                         val savedPos = p.currentPosition.coerceAtLeast(0L)
                         if (!isVod && p.isCurrentMediaItemLive) {
                             p.seekToDefaultPosition()
@@ -965,8 +971,8 @@ class ExoPlayerManager(private val context: Context) {
                             p.seekTo(savedPos)
                         }
                         p.playWhenReady = true
-                    } else if (zeroProgressChecks >= 4) {
-                        // Still 0 progress after resync: switch to Cloudflare proxy or next working server
+                    } else if (zeroProgressChecks >= 5) {
+                        // Still 0 progress after 20s: switch to Cloudflare proxy or next working server
                         val currentUrl = _currentStream.value?.url.orEmpty()
                         if (activeStream != null && !isVod) {
                             val decryptedRaw = com.example.security.SecurityVault.decryptStreamPayload(activeStream.url)
@@ -1001,8 +1007,8 @@ class ExoPlayerManager(private val context: Context) {
                     }
                 }
             } else {
-                // Initial connection watchdog: fast failover if primary server fails to start within 10s (live) / 14s (VOD)
-                val waitMs = if (isVod) 14_000L else 10_000L
+                // Initial connection watchdog: failover if primary server fails to start within 12s (live) / 16s (VOD)
+                val waitMs = if (isVod) 16_000L else 12_000L
                 delay(waitMs)
 
                 val p = exoPlayer ?: return@launch
@@ -1266,6 +1272,14 @@ class ExoPlayerManager(private val context: Context) {
         val spec = parseStreamSpec(stream)
         val uri = Uri.parse(spec.cleanUrl)
 
+        // Dedicated factory without pre-attached TransferListener so ParallelHighlightSegmentDataSource
+        // registers sharedBandwidthMeter at most once (avoiding 2x bandwidth over-reporting).
+        val hlsBaseOkHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
+            .setUserAgent(spec.userAgent)
+        if (spec.headers.isNotEmpty()) {
+            hlsBaseOkHttpFactory.setDefaultRequestProperties(spec.headers)
+        }
+
         // Use pooled OkHttpDataSource.Factory with sharedBandwidthMeter TransferListener (matching j0xdkn.apk Lf4/a0)
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(streamHttpClient)
             .setUserAgent(spec.userAgent)
@@ -1280,7 +1294,7 @@ class ExoPlayerManager(private val context: Context) {
 
         val hlsDataSourceFactory = DataSource.Factory {
             ParallelHighlightSegmentDataSource(
-                delegate = okHttpDataSourceFactory.createDataSource(),
+                delegate = hlsBaseOkHttpFactory.createDataSource(),
                 userAgent = spec.userAgent,
                 defaultHeaders = spec.headers
             ).apply {
@@ -1313,15 +1327,15 @@ class ExoPlayerManager(private val context: Context) {
 
         val isVod = isVodOrHighlightStream(stream)
         // Smooth Big-Match Live Edge Configuration:
-        // Keeps a safe 10s cushion behind live edge (min 5s, max 28s) so crowded CDN chunk delays
-        // absorb smoothly without constantly hitting zero buffer or spinning.
+        // Keeps a safe 16s cushion behind live edge (min 8s, max 45s) so crowded CDN chunk delays
+        // absorb smoothly without constantly hitting zero buffer or BEHIND_LIVE_WINDOW resets.
         val liveConfig = if (!isVod) {
             MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(10_000L)
-                .setMinOffsetMs(5_000L)
-                .setMaxOffsetMs(28_000L)
-                .setMinPlaybackSpeed(0.98f)
-                .setMaxPlaybackSpeed(1.01f)
+                .setTargetOffsetMs(16_000L)
+                .setMinOffsetMs(8_000L)
+                .setMaxOffsetMs(45_000L)
+                .setMinPlaybackSpeed(0.97f)
+                .setMaxPlaybackSpeed(1.02f)
                 .build()
         } else {
             null
@@ -1383,6 +1397,12 @@ class ExoPlayerManager(private val context: Context) {
                     .createMediaSource(mediaItem)
             }
         }
+    }
+
+    fun setPlaybackError(message: String) {
+        _isBuffering.value = false
+        _isPlaying.value = false
+        _errorMessage.value = message
     }
 
     fun stopAndClear() {

@@ -1,12 +1,19 @@
 package com.example
 
+import android.app.DownloadManager
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.util.Rational
-import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -153,6 +160,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        val inPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
+        if (!inPip && ::playerManager.isInitialized) {
+            playerManager.pause()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (::playerManager.isInitialized) {
@@ -216,17 +231,27 @@ fun FootballLiveTvApp(
     var currentScreen by remember { mutableStateOf(AppScreen.MAIN_TABS) }
     var selectedTab by remember { mutableStateOf(NavTab.LIVE_EVENTS) }
     var securityThreatReport by remember {
-        mutableStateOf(com.example.security.AppSecurityShield.inspectEnvironment(context))
+        mutableStateOf(com.example.security.SecurityThreatReport())
     }
 
-    // Re-verify anti-sniffer / anti-proxy / anti-hook shield whenever app resumes or screen changes
+    // Run anti-sniffer / anti-proxy / anti-hook shield off the UI thread on launch & resume
+    LaunchedEffect(Unit) {
+        val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+        securityThreatReport = report
+        if (report.isThreatDetected) {
+            playerManager.stopAndClear()
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
-                val report = com.example.security.AppSecurityShield.inspectEnvironment(context)
-                securityThreatReport = report
-                if (report.isThreatDetected) {
-                    playerManager.stopAndClear()
+                coroutineScope.launch {
+                    val report = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+                    securityThreatReport = report
+                    if (report.isThreatDetected) {
+                        playerManager.stopAndClear()
+                    }
                 }
             }
         }
@@ -330,11 +355,16 @@ fun FootballLiveTvApp(
     }
 
     fun startPlaying(match: LiveMatch?, title: String?, streams: List<StreamSource>) {
-        val check = com.example.security.AppSecurityShield.inspectEnvironment(context)
-        securityThreatReport = check
-        if (check.isThreatDetected) {
+        if (com.example.security.AppSecurityShield.isCaptureThreatActive) {
             playerManager.stopAndClear()
             return
+        }
+        coroutineScope.launch {
+            val check = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+            securityThreatReport = check
+            if (check.isThreatDetected) {
+                playerManager.stopAndClear()
+            }
         }
         val nonPointerStreams = streams.filter { s ->
             val cleanUrl = com.example.security.SecurityVault.decryptStreamPayload(s.url)
@@ -356,6 +386,8 @@ fun FootballLiveTvApp(
         playerManager.setFallbackCandidates(activeStreams, config.forceLowQuality)
         if (orderedStreams.isNotEmpty()) {
             playerManager.playStream(orderedStreams.first(), config.forceLowQuality)
+        } else if (match == null) {
+            playerManager.setPlaybackError("No playable stream server available right now. Please try another channel.")
         }
         if (match != null) {
             val initiallySelectedId = orderedStreams.firstOrNull()?.id
@@ -381,7 +413,11 @@ fun FootballLiveTvApp(
                         if (orderedStreams.isEmpty()) {
                             playerManager.playStream(reordered.first(), config.forceLowQuality)
                         }
+                    } else if (orderedStreams.isEmpty()) {
+                        playerManager.setPlaybackError("No active stream server found for this match yet. Please check back near kickoff.")
                     }
+                } else if (orderedStreams.isEmpty() && activeMatch?.id == match.id) {
+                    playerManager.setPlaybackError("No active stream server found for this match yet.")
                 }
             }
             if (match.sport == SportType.CRICKET) {
@@ -505,7 +541,9 @@ fun FootballLiveTvApp(
                 Spacer(modifier = Modifier.height(20.dp))
                 Button(
                     onClick = {
-                        securityThreatReport = com.example.security.AppSecurityShield.inspectEnvironment(context)
+                        coroutineScope.launch {
+                            securityThreatReport = com.example.security.AppSecurityShield.inspectEnvironmentAsync(context)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = Color.Black),
                     shape = RoundedCornerShape(50)
@@ -985,6 +1023,10 @@ fun FootballLiveTvApp(
                                         nameUpper.contains("HIGHLIGHT") -> {
                                             selectedTab = NavTab.HIGHLIGHTS
                                         }
+                                        nameUpper.contains("ALL CHANNEL") -> {
+                                            selectedChannelCategory = "All"
+                                            selectedTab = NavTab.SPORTS
+                                        }
                                         else -> {
                                             val matchedChannelCat = channels
                                                 .map { it.category }
@@ -1288,12 +1330,25 @@ fun FootballLiveTvApp(
             confirmButton = {
                 Button(
                     onClick = {
-                        val targetUrl = SecurityVault.decryptStreamPayload(config.updateDownloadUrl).trim()
-                        if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
+                        val rawTargetUrl = SecurityVault.decryptStreamPayload(config.updateDownloadUrl).trim()
+                        if (rawTargetUrl.startsWith("http://") || rawTargetUrl.startsWith("https://")) {
+                            coroutineScope.launch {
+                                val resolvedUrl = repository.resolveDirectApkDownloadUrl(rawTargetUrl)
+                                val isDirectApk = resolvedUrl.substringBefore("?").endsWith(".apk", ignoreCase = true)
+                                if (isDirectApk) {
+                                    val started = enqueueInAppApkDownload(context, resolvedUrl, config.latestVersion)
+                                    if (started) {
+                                        snackbarHostState.showSnackbar("Downloading PlayLive v${config.latestVersion} update...")
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl)))
+                                        }
+                                    }
+                                } else {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl)))
+                                    }
+                                }
                             }
                         }
                         if (!config.forceUpdate) {
@@ -1406,5 +1461,72 @@ fun FootballLiveTvApp(
         )
     }
 }
+
+private fun enqueueInAppApkDownload(
+    context: Context,
+    apkUrl: String,
+    versionLabel: String
+): Boolean {
+    return runCatching {
+        val appCtx = context.applicationContext
+        val downloadDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+        val safeVer = versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
+        val fileName = "PlayLive-v$safeVer.apk"
+        val destFile = File(downloadDir, fileName)
+        if (destFile.exists()) {
+            destFile.delete()
+        }
+
+        val dm = appCtx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
+        val request = DownloadManager.Request(Uri.parse(apkUrl))
+            .setTitle("PlayLive Update v$versionLabel")
+            .setDescription("Downloading latest PlayLive APK...")
+            .setMimeType("application/vnd.android.package-archive")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(appCtx, Environment.DIRECTORY_DOWNLOADS, fileName)
+
+        val downloadId = dm.enqueue(request)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (id != downloadId) return
+                runCatching { appCtx.unregisterReceiver(this) }
+
+                val query = DownloadManager.Query().setFilterById(downloadId)
+                val succeeded = dm.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        statusIdx >= 0 && cursor.getInt(statusIdx) == DownloadManager.STATUS_SUCCESSFUL
+                    } else {
+                        false
+                    }
+                } ?: false
+
+                if (succeeded && destFile.exists()) {
+                    runCatching {
+                        val apkUri = FileProvider.getUriForFile(
+                            appCtx,
+                            "${appCtx.packageName}.fileprovider",
+                            destFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        appCtx.startActivity(installIntent)
+                    }
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            appCtx,
+            receiver,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        true
+    }.getOrDefault(false)
+}
+
 
 

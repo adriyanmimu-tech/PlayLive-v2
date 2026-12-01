@@ -5,9 +5,11 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Debug
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.io.BufferedReader
@@ -97,7 +99,16 @@ object AppSecurityShield {
     }
 
     /**
-     * Performs a fast, non-blocking security audit of the device environment.
+     * Runs the security audit off the UI thread so package queries, `/proc` scans, and loopback
+     * checks never block frame rendering.
+     */
+    suspend fun inspectEnvironmentAsync(context: Context): SecurityThreatReport =
+        withContext(Dispatchers.IO) {
+            inspectEnvironment(context)
+        }
+
+    /**
+     * Performs a security audit of the device environment.
      */
     fun inspectEnvironment(context: Context): SecurityThreatReport {
         val detectedReasons = mutableListOf<String>()
@@ -125,14 +136,16 @@ object AppSecurityShield {
             }
         }
 
-        // 3. Check for installed Packet Sniffer / Network Capture apps
+        // 3. Check for actively capturing Packet Sniffer VPNs & MITM User Root CAs
+        // (Merely having an app installed without an active capture VPN/MITM CA does not lock out users.)
         val installedSniffers = detectInstalledSnifferApps(context)
         val vpnActive = isVpnCaptureInterfaceActive(context)
 
         if (installedSniffers.isNotEmpty() && vpnActive) {
             detectedReasons.add("Active Packet Capture VPN (${installedSniffers.joinToString(", ")})")
-        } else if (installedSniffers.isNotEmpty()) {
-            detectedReasons.add("Network Capture App Installed (${installedSniffers.joinToString(", ")})")
+        }
+        if (hasSuspiciousMitmUserCertificate(vpnActive = vpnActive)) {
+            detectedReasons.add("MITM Root Certificate Installed")
         }
 
         // 4. Check for Frida / Xposed runtime memory hooks
@@ -198,7 +211,7 @@ object AppSecurityShield {
         }
     }
 
-    private fun hasSuspiciousMitmUserCertificate(): Boolean {
+    private fun hasSuspiciousMitmUserCertificate(vpnActive: Boolean): Boolean {
         return try {
             val ks = KeyStore.getInstance("AndroidCAStore")
             ks.load(null, null)
@@ -225,8 +238,8 @@ object AppSecurityShield {
                     ) {
                         return true
                     }
-                    // Any user-installed root CA combined with a VPN is a strong MITM sniffer indicator
-                    return true
+                    // Any user-installed root CA combined with an active VPN is a strong MITM sniffer indicator
+                    if (vpnActive) return true
                 }
             }
             false
@@ -245,7 +258,7 @@ object AppSecurityShield {
                     while (reader.readLine().also { line = it } != null) {
                         val lower = line!!.lowercase(Locale.US)
                         if (lower.contains("frida") ||
-                            lower.contains("xposedBridge") ||
+                            lower.contains("xposedbridge") ||
                             lower.contains("xposed") ||
                             lower.contains("lsposed") ||
                             lower.contains("substrate") ||

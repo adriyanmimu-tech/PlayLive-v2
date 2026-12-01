@@ -217,7 +217,7 @@ fun TopSportsBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.Refresh,
+                                Icons.Default.SystemUpdate,
                                 contentDescription = "Online App Update",
                                 tint = if (hasUpdateAvailable) LiveGreen else GoldYellow,
                                 modifier = Modifier.size(15.dp)
@@ -327,7 +327,7 @@ fun BottomSportsNavBar(
         "FOOTBALL_RED" -> LiveRed
         else -> CyanAccent
     }
-    val visibleTabs = remember { NavTab.values().filter { it.showInBottomBar } }
+    val visibleTabs = remember { NavTab.entries.filter { it.showInBottomBar } }
     val infiniteTransition = rememberInfiniteTransition(label = "live_nav_pulse")
     val livePulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.45f,

@@ -662,8 +662,10 @@ class SportsStreamRepository(
                 } else {
                     decSavedUpdateUrl
                 }
-                val savedVer = obj.optString("version", "2.2.0").let { if (it == "9.0") "2.2.0" else it }
-                val savedLatestVer = obj.optString("latestVersion", savedVer).let { if (it == "9.0") "2.2.0" else it }
+                val savedVer = obj.optString("version", AppConfig.INSTALLED_APP_VERSION)
+                    .let { if (it == "9.0" || it.isBlank()) AppConfig.INSTALLED_APP_VERSION else it }
+                val savedLatestVer = obj.optString("latestVersion", savedVer)
+                    .let { if (it == "9.0" || it.isBlank()) AppConfig.INSTALLED_APP_VERSION else it }
                 _config.value = AppConfig(
                     appTitle = resolvedTitle,
                     version = savedVer,
@@ -736,7 +738,7 @@ class SportsStreamRepository(
             _channels.value = defaultChannels()
         }
 
-        _categories.value = defaultCategories()
+        _categories.value = buildDynamicCategories()
         val cachedHighlightsJson = prefs.getString("cached_playz_highlights_v1", null)
         if (!cachedHighlightsJson.isNullOrBlank()) {
             try {
@@ -777,40 +779,43 @@ class SportsStreamRepository(
         }
     }
 
+    private fun serializeAppConfig(cfg: AppConfig): JSONObject {
+        val leaguesArr = JSONArray().apply {
+            cfg.enabledFootballLeagues.forEach { put(it) }
+        }
+        return JSONObject().apply {
+            put("appTitle", cfg.appTitle)
+            put("version", cfg.version)
+            put("latestVersion", cfg.latestVersion)
+            put("updateDownloadUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.updateDownloadUrl))
+            put("updateReleaseNotes", cfg.updateReleaseNotes)
+            put("forceUpdate", cfg.forceUpdate)
+            put("heroBannerVisible", cfg.heroBannerVisible)
+            put("accentTheme", cfg.accentTheme)
+            put("promoPopupEnabled", cfg.promoPopupEnabled)
+            put("promoPopupTitle", cfg.promoPopupTitle)
+            put("promoPopupMessage", cfg.promoPopupMessage)
+            put("promoPopupImageUrl", cfg.promoPopupImageUrl)
+            put("promoPopupStreamUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.promoPopupStreamUrl))
+            put("announcement", cfg.announcement)
+            put("telegramLink", cfg.telegramLink)
+            put("adminPin", cfg.adminPin)
+            put("forceLowQuality", cfg.forceLowQuality)
+            put("isHardwareAccelerationEnabled", cfg.isHardwareAccelerationEnabled)
+            put("remoteFeedUrl", cfg.remoteFeedUrl)
+            put("autoSyncOnLaunch", cfg.autoSyncOnLaunch)
+            put("footballSyncEnabled", cfg.footballSyncEnabled)
+            put("cricketSyncEnabled", cfg.cricketSyncEnabled)
+            put("autoRefreshIntervalSec", cfg.autoRefreshIntervalSec)
+            put("enabledFootballLeagues", leaguesArr)
+            put("customM3uBlock", cfg.customM3uBlock.take(120000))
+        }
+    }
+
     private fun saveData() {
         try {
             val channelsJson = serializeChannels(_channels.value)
-            val cfg = _config.value
-            val leaguesArr = JSONArray().apply {
-                cfg.enabledFootballLeagues.forEach { put(it) }
-            }
-            val configObj = JSONObject().apply {
-                put("appTitle", cfg.appTitle)
-                put("version", cfg.version)
-                put("latestVersion", cfg.latestVersion)
-                put("updateDownloadUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.updateDownloadUrl))
-                put("updateReleaseNotes", cfg.updateReleaseNotes)
-                put("forceUpdate", cfg.forceUpdate)
-                put("heroBannerVisible", cfg.heroBannerVisible)
-                put("accentTheme", cfg.accentTheme)
-                put("promoPopupEnabled", cfg.promoPopupEnabled)
-                put("promoPopupTitle", cfg.promoPopupTitle)
-                put("promoPopupMessage", cfg.promoPopupMessage)
-                put("promoPopupImageUrl", cfg.promoPopupImageUrl)
-                put("promoPopupStreamUrl", com.example.security.SecurityVault.encryptStreamPayload(cfg.promoPopupStreamUrl))
-                put("announcement", cfg.announcement)
-                put("telegramLink", cfg.telegramLink)
-                put("adminPin", cfg.adminPin)
-                put("forceLowQuality", cfg.forceLowQuality)
-                put("isHardwareAccelerationEnabled", cfg.isHardwareAccelerationEnabled)
-                put("remoteFeedUrl", cfg.remoteFeedUrl)
-                put("autoSyncOnLaunch", cfg.autoSyncOnLaunch)
-                put("footballSyncEnabled", cfg.footballSyncEnabled)
-                put("cricketSyncEnabled", cfg.cricketSyncEnabled)
-                put("autoRefreshIntervalSec", cfg.autoRefreshIntervalSec)
-                put("enabledFootballLeagues", leaguesArr)
-                put("customM3uBlock", cfg.customM3uBlock)
-            }
+            val configObj = serializeAppConfig(_config.value)
 
             val favMetaArr = JSONArray()
             for (meta in favoriteMatchMetaMap.values) {
@@ -1121,6 +1126,7 @@ class SportsStreamRepository(
             .distinctBy { "${it.sport.name}_${it.id}" }
 
         _matches.value = combined
+        _categories.value = buildDynamicCategories()
         refreshDiagnosticsSnapshot()
     }
 
@@ -1617,10 +1623,12 @@ class SportsStreamRepository(
             current.add(0, highlight)
         }
         _highlights.value = current
+        _categories.value = buildDynamicCategories()
     }
 
     fun deleteHighlight(highlightId: String) {
         _highlights.value = _highlights.value.filter { it.id != highlightId }
+        _categories.value = buildDynamicCategories()
     }
 
     // Match Operations (Admin stream & metadata overrides)
@@ -1736,6 +1744,7 @@ class SportsStreamRepository(
             current.add(0, channel)
         }
         _channels.value = current
+        _categories.value = buildDynamicCategories()
         saveData()
 
         if (isFirebaseSignedIn()) {
@@ -1752,6 +1761,7 @@ class SportsStreamRepository(
 
     fun deleteChannel(channelId: String) {
         _channels.value = _channels.value.filter { it.id != channelId }
+        _categories.value = buildDynamicCategories()
         saveData()
 
         if (isFirebaseSignedIn()) {
@@ -1808,23 +1818,7 @@ class SportsStreamRepository(
 
         if (isFirebaseSignedIn()) {
             repoScope.launch {
-                val leaguesArr = JSONArray().apply {
-                    newConfig.enabledFootballLeagues.forEach { put(it) }
-                }
-                val configObj = JSONObject().apply {
-                    put("appTitle", newConfig.appTitle)
-                    put("version", newConfig.version)
-                    put("announcement", newConfig.announcement)
-                    put("telegramLink", newConfig.telegramLink)
-                    put("adminPin", newConfig.adminPin)
-                    put("remoteFeedUrl", newConfig.remoteFeedUrl)
-                    put("autoSyncOnLaunch", newConfig.autoSyncOnLaunch)
-                    put("footballSyncEnabled", newConfig.footballSyncEnabled)
-                    put("cricketSyncEnabled", newConfig.cricketSyncEnabled)
-                    put("autoRefreshIntervalSec", newConfig.autoRefreshIntervalSec)
-                    put("enabledFootballLeagues", leaguesArr)
-                    put("customM3uBlock", newConfig.customM3uBlock.take(120000))
-                }
+                val configObj = serializeAppConfig(newConfig)
                 cloudSyncRepository?.upsertPublicCatalogItem(
                     rawItemId = "global_app_config",
                     itemType = "config",
@@ -1847,23 +1841,7 @@ class SportsStreamRepository(
         var pushedCount = 0
         try {
             val cfg = _config.value
-            val leaguesArr = JSONArray().apply {
-                cfg.enabledFootballLeagues.forEach { put(it) }
-            }
-            val configObj = JSONObject().apply {
-                put("appTitle", cfg.appTitle)
-                put("version", cfg.version)
-                put("announcement", cfg.announcement)
-                put("telegramLink", cfg.telegramLink)
-                put("adminPin", cfg.adminPin)
-                put("remoteFeedUrl", cfg.remoteFeedUrl)
-                put("autoSyncOnLaunch", cfg.autoSyncOnLaunch)
-                put("footballSyncEnabled", cfg.footballSyncEnabled)
-                put("cricketSyncEnabled", cfg.cricketSyncEnabled)
-                put("autoRefreshIntervalSec", cfg.autoRefreshIntervalSec)
-                put("enabledFootballLeagues", leaguesArr)
-                put("customM3uBlock", cfg.customM3uBlock.take(120000))
-            }
+            val configObj = serializeAppConfig(cfg)
             syncRepo.upsertPublicCatalogItem(
                 rawItemId = "global_app_config",
                 itemType = "config",
@@ -1954,7 +1932,7 @@ class SportsStreamRepository(
         val streamArr = obj.optJSONArray("streams")
         if (streamArr != null) {
             for (j in 0 until streamArr.length()) {
-                val sObj = streamArr.getJSONObject(j)
+                val sObj = streamArr.optJSONObject(j) ?: continue
                 val sUrl = sObj.optString("url")
                 if (sUrl.isNotBlank()) {
                     streamList.add(
@@ -2058,7 +2036,7 @@ class SportsStreamRepository(
         val streamArr = obj.optJSONArray("streams") ?: obj.optJSONArray("servers")
         if (streamArr != null) {
             for (j in 0 until streamArr.length()) {
-                val sObj = streamArr.getJSONObject(j)
+                val sObj = streamArr.optJSONObject(j) ?: continue
                 val sUrl = sObj.optString("url").ifBlank { sObj.optString("link").ifBlank { sObj.optString("stream") } }
                 if (sUrl.isNotBlank()) {
                     streamList.add(
@@ -2454,6 +2432,52 @@ class SportsStreamRepository(
         removedCount
     }
 
+    /**
+     * Resolves a direct `.apk` download URL for 1-click in-app update.
+     * If [configuredUrl] points to a GitHub `/releases/latest` page, queries the GitHub Releases API
+     * for the signed Release APK asset URL and falls back to [configuredUrl] if unavailable.
+     */
+    suspend fun resolveDirectApkDownloadUrl(configuredUrl: String): String = withContext(Dispatchers.IO) {
+        val clean = configuredUrl.trim()
+        if (clean.isBlank()) return@withContext ""
+        if (clean.contains(".apk", ignoreCase = true)) return@withContext clean
+        if (clean.contains("github.com/", ignoreCase = true) && clean.contains("/releases", ignoreCase = true)) {
+            val repoSlug = clean.substringAfter("github.com/").substringBefore("/releases").trim('/')
+            if (repoSlug.contains('/')) {
+                val apiUrl = "https://api.github.com/repos/$repoSlug/releases/latest"
+                runCatching {
+                    val req = Request.Builder()
+                        .url(apiUrl)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "PlayLive-Updater")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val json = JSONObject(resp.body?.string().orEmpty())
+                            val assets = json.optJSONArray("assets")
+                            if (assets != null) {
+                                var fallbackApkUrl: String? = null
+                                for (i in 0 until assets.length()) {
+                                    val asset = assets.optJSONObject(i) ?: continue
+                                    val name = asset.optString("name", "")
+                                    val dlUrl = asset.optString("browser_download_url", "")
+                                    if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank()) {
+                                        if (name.contains("release", ignoreCase = true)) {
+                                            return@withContext dlUrl
+                                        }
+                                        if (fallbackApkUrl == null) fallbackApkUrl = dlUrl
+                                    }
+                                }
+                                if (fallbackApkUrl != null) return@withContext fallbackApkUrl
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        clean
+    }
+
     fun normalizeRemoteFeedUrl(url: String): String = url.trim()
 
     /**
@@ -2794,18 +2818,34 @@ class SportsStreamRepository(
         )
     }
 
-    private fun defaultCategories(): List<CategoryItem> {
-        return listOf(
-            CategoryItem(name = "LIVE EVENTS", channelCount = 22),
-            CategoryItem(name = "CRICKET", channelCount = 12),
-            CategoryItem(name = "FOOTBALL", channelCount = 14),
-            CategoryItem(name = "BANGLA SPORTS", channelCount = 6),
-            CategoryItem(name = "PAKISTAN", channelCount = 8),
-            CategoryItem(name = "SONYLIV LIVE", channelCount = 8),
-            CategoryItem(name = "FANCODE IND", channelCount = 10),
-            CategoryItem(name = "TAPMAD PK", channelCount = 6),
-            CategoryItem(name = "SPORTS", channelCount = 20),
-            CategoryItem(name = "HIGHLIGHTS", channelCount = 3)
+    private fun buildDynamicCategories(): List<CategoryItem> {
+        val liveCount = _matches.value.count { it.status == MatchStatus.LIVE }
+        val enabledChannels = _channels.value.filter { it.isEnabled }
+        val byCategory = enabledChannels
+            .filter { it.category.isNotBlank() }
+            .groupBy { it.category.trim().uppercase(Locale.US) }
+
+        val result = mutableListOf(
+            CategoryItem(id = "cat-live-events", name = "LIVE EVENTS", channelCount = liveCount),
+            CategoryItem(id = "cat-all-channels", name = "ALL CHANNELS", channelCount = enabledChannels.size)
         )
+        val preferredOrder = listOf("CRICKET", "FOOTBALL", "BANGLA SPORTS", "PAKISTAN", "SONYLIV LIVE", "SPORTS")
+        val addedKeys = mutableSetOf<String>()
+        for (catKey in preferredOrder) {
+            val chList = byCategory[catKey]
+            if (!chList.isNullOrEmpty()) {
+                result.add(CategoryItem(id = "cat-$catKey", name = catKey, channelCount = chList.size))
+                addedKeys.add(catKey)
+            }
+        }
+        for ((catKey, chList) in byCategory) {
+            if (catKey !in addedKeys && chList.isNotEmpty()) {
+                result.add(CategoryItem(id = "cat-$catKey", name = catKey, channelCount = chList.size))
+            }
+        }
+        result.add(CategoryItem(id = "cat-highlights", name = "HIGHLIGHTS", channelCount = _highlights.value.size))
+        return result
     }
+
+    private fun defaultCategories(): List<CategoryItem> = buildDynamicCategories()
 }
