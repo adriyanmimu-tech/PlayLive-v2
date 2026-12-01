@@ -168,14 +168,10 @@ jobs:
           tag_name: v${{ env.APP_VERSION }}-b${{ github.run_number }}
           name: "PlayLive APK v${{ env.APP_VERSION }} (Build #${{ github.run_number }})"
           body: |
-            ### 📺 PlayLive v${{ env.APP_VERSION }} — Automated APK Build
-            - **Sports-Live-Release.apk**: Signed User Master Release APK with R8 & Anti-Buffering Engine
-            - **PlayLive-Admin-Release.apk**: Signed Private Admin Panel APK (PIN Locked)
-            - **Sports-Live-Debug.apk**: Debug APK
+            ### 📺 PlayLive v${{ env.APP_VERSION }} — Official Release
+            - **Sports-Live-Release.apk**: Signed Release APK with R8 & Anti-Buffering Engine (Ready to install)
           files: |
             dist-apk/Sports-Live-Release.apk
-            dist-apk/PlayLive-Admin-Release.apk
-            dist-apk/Sports-Live-Debug.apk
           draft: false
           prerelease: false
         env:

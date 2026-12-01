@@ -2524,8 +2524,14 @@ class SportsStreamRepository(
                                     val asset = assets.optJSONObject(i) ?: continue
                                     val name = asset.optString("name", "")
                                     val dlUrl = asset.optString("browser_download_url", "")
-                                    if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank()) {
-                                        if (name.contains("release", ignoreCase = true)) {
+                                    if (name.endsWith(".apk", ignoreCase = true) &&
+                                        !name.contains("admin", ignoreCase = true) &&
+                                        !name.contains("debug", ignoreCase = true) &&
+                                        dlUrl.isNotBlank()
+                                    ) {
+                                        if (name.contains("sports-live-release", ignoreCase = true) ||
+                                            name.contains("release", ignoreCase = true)
+                                        ) {
                                             return@withContext dlUrl
                                         }
                                         if (fallbackApkUrl == null) fallbackApkUrl = dlUrl
