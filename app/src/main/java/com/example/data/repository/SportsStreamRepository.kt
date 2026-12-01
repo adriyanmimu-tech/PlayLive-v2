@@ -274,7 +274,7 @@ class SportsStreamRepository(
                         }
                         if (parsedItems.isNotEmpty()) break
                     }
-                    parsedItems
+                    parsedItems.toList()
                 }
             } else null
 
@@ -320,7 +320,7 @@ class SportsStreamRepository(
                         }
                     }
                 }
-                Pair(workerSyncedOk, workerItems)
+                Pair(workerSyncedOk, workerItems.toList())
             }
 
             if (firestoreDeferred != null) {
@@ -329,7 +329,8 @@ class SportsStreamRepository(
                     latestFirestoreCatalogItems = fsItems
                 }
             }
-            val (workerOk, wItems) = runCatching { workerDeferred.await() }.getOrDefault(Pair(false, emptyList()))
+            val (workerOk, wItems) = runCatching { workerDeferred.await() }
+                .getOrDefault(Pair(false, emptyList<CloudCatalogItem>()))
             if (workerOk) {
                 latestWorkerCatalogItems = wItems
             }
