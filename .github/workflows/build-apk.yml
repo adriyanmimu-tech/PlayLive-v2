@@ -121,8 +121,7 @@ jobs:
 
       - name: Build Debug & Release APKs
         run: |
-          gradle :app:assembleDebug --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain
-          gradle :app:assembleRelease -PenableR8Release=true --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain
+          gradle :app:assembleDebug :app:assembleRelease :admin-app:assembleRelease -PenableR8Release=true --no-daemon --no-parallel --max-workers=2 --no-configuration-cache --console=plain
 
       - name: Prepare Output APKs
         run: |
@@ -132,6 +131,9 @@ jobs:
           fi
           if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
             cp app/build/outputs/apk/release/app-release.apk dist-apk/Sports-Live-Release.apk
+          fi
+          if [ -f "admin-app/build/outputs/apk/release/admin-app-release.apk" ]; then
+            cp admin-app/build/outputs/apk/release/admin-app-release.apk dist-apk/PlayLive-Admin-Release.apk
           fi
           ls -lh dist-apk/
 
@@ -151,6 +153,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Upload Admin Panel APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayLive-Admin-Release-APK
+          path: dist-apk/PlayLive-Admin-Release.apk
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Publish APK to GitHub Releases
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -159,10 +169,12 @@ jobs:
           name: "PlayLive APK v${{ env.APP_VERSION }} (Build #${{ github.run_number }})"
           body: |
             ### 📺 PlayLive v${{ env.APP_VERSION }} — Automated APK Build
-            - **Sports-Live-Release.apk**: Signed Release APK with R8 & Anti-Buffering Engine (Ready to install)
+            - **Sports-Live-Release.apk**: Signed User Master Release APK with R8 & Anti-Buffering Engine
+            - **PlayLive-Admin-Release.apk**: Signed Private Admin Panel APK (PIN Locked)
             - **Sports-Live-Debug.apk**: Debug APK
           files: |
             dist-apk/Sports-Live-Release.apk
+            dist-apk/PlayLive-Admin-Release.apk
             dist-apk/Sports-Live-Debug.apk
           draft: false
           prerelease: false

@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "PlayLive"
 
-include(":app")
+include(":app", ":admin-app")
